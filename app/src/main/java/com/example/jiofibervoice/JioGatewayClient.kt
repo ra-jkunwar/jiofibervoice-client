@@ -163,42 +163,95 @@ class JioGatewayClient(private val context: Context, var gatewayIp: String) {
 
     /**
      * Initiates the OTP registration request against the local gateway HTTPS port.
-     * Uses client_vendor=WITS first to trigger generation of WITRCSeConfigCookie.
-     * Extracts and persists WITRCSeConfigCookie for OTP verification.
+     * Tries the native JioJoin / Juice client format (client_vendor=JUIC) on port 8443 and 7443 first,
+     * followed by legacy WITS format on 8443 and 7443.
+     * Extracts and persists any session cookie (e.g. WITRCSeConfigCookie) returned by the router.
      */
     fun requestOtp(): HttpResponse {
         cookie = null
 
-        // 1. Try WITS flow (primary reference flow from Discussion #70)
+        val juicQuery = buildJuicQuery(opTypeAdd = true, isEth = false)
         val witsQuery = buildWitsQuery(opTypeAdd = true, isEth = false)
-        var response = httpsLocal("GET", "/?$witsQuery", emptyMap())
 
-        extractAndSaveCookie(response)
+        var bestResp: HttpResponse? = null
 
-        // 2. If cookie was not obtained with WITS and response was not successful, try JUIC flow
-        if (cookie == null && response.status != 200) {
-            val juicQuery = buildJuicQuery(opTypeAdd = true, isEth = false)
-            val juicResp = httpsLocal("GET", "/?$juicQuery", emptyMap())
-            extractAndSaveCookie(juicResp)
-            if (cookie != null || juicResp.status == 200) {
-                response = juicResp
+        // Try attempts in priority order:
+        // 1. Native JUIC on 8443 (official JioJoin IMS provisioning port used in jfc_configure.py)
+        // 2. Native JUIC on 7443 (JioJoin REST port from decompiled JioJoin.apk)
+        // 3. Legacy WITS on 8443 (Samsung VoWiFi profile from Discussion #70)
+        // 4. Legacy WITS on 7443
+        val attempts = listOf(
+            Pair(juicQuery, 8443),
+            Pair(juicQuery, 7443),
+            Pair(witsQuery, 8443),
+            Pair(witsQuery, 7443)
+        )
+
+        for ((query, port) in attempts) {
+            try {
+                val resp = httpsLocal("GET", "/?$query", emptyMap(), port = port)
+                extractAndSaveCookie(resp)
+                if (cookie != null) {
+                    return resp
+                }
+                if (bestResp == null || (!bestResp.headers.containsKey("x-amn") && resp.headers.containsKey("x-amn")) || (bestResp.status != 200 && resp.status == 200)) {
+                    bestResp = resp
+                }
+            } catch (_: Exception) {
             }
         }
 
-        return response
+        return bestResp ?: httpsLocal("GET", "/?$juicQuery", emptyMap())
     }
 
     private fun extractAndSaveCookie(response: HttpResponse) {
-        val allHeadersText = response.rawHeaderLines.joinToString("\n") + "\n" + (response.headers["set-cookie"] ?: "")
-        val witMatch = Regex("""WITRCSeConfigCookie=([^;\r\n\s]+)""", RegexOption.IGNORE_CASE).find(allHeadersText)
+        val extractedCookies = mutableMapOf<String, String>()
+
+        // 1. Scan rawHeaderLines for Set-Cookie: ...
+        for (line in response.rawHeaderLines) {
+            val idx = line.indexOf(':')
+            if (idx > 0) {
+                val name = line.substring(0, idx).trim()
+                val value = line.substring(idx + 1).trim()
+                if (name.equals("Set-Cookie", ignoreCase = true)) {
+                    parseCookieString(value, extractedCookies)
+                }
+            }
+        }
+
+        // 2. Also check headers["set-cookie"]
+        response.headers["set-cookie"]?.let {
+            parseCookieString(it, extractedCookies)
+        }
+
+        // 3. Fallback regex across raw header lines & response body
+        val allText = response.rawHeaderLines.joinToString("\n") + "\n" + response.body
+        val witMatch = Regex("""WITRCSeConfigCookie=([^;\r\n\s",]+)""", RegexOption.IGNORE_CASE).find(allText)
         if (witMatch != null) {
-            val token = witMatch.groupValues[1]
-            cookie = "WITRCSeConfigCookie=$token"
-        } else {
-            response.headers["set-cookie"]?.let { header ->
-                val firstPart = header.substringBefore(';').trim()
-                if (firstPart.contains('=')) {
-                    cookie = firstPart
+            extractedCookies["WITRCSeConfigCookie"] = witMatch.groupValues[1]
+        }
+
+        val sessionMatch = Regex("""(?:session_id|sessionid|jsessionid)=([^;\r\n\s",]+)""", RegexOption.IGNORE_CASE).find(allText)
+        if (sessionMatch != null && !extractedCookies.containsKey("WITRCSeConfigCookie")) {
+            extractedCookies["session"] = sessionMatch.groupValues[1]
+        }
+
+        if (extractedCookies.isNotEmpty()) {
+            cookie = extractedCookies.entries.joinToString("; ") { "${it.key}=${it.value}" }
+        }
+    }
+
+    private fun parseCookieString(raw: String, target: MutableMap<String, String>) {
+        val parts = raw.split(';')
+        for (part in parts) {
+            val trimmed = part.trim()
+            val eqIdx = trimmed.indexOf('=')
+            if (eqIdx > 0) {
+                val name = trimmed.substring(0, eqIdx).trim()
+                val value = trimmed.substring(eqIdx + 1).trim()
+                val lower = name.lowercase()
+                if (lower !in setOf("path", "domain", "expires", "max-age", "samesite", "secure", "httponly", "version")) {
+                    target[name] = value
                 }
             }
         }
@@ -206,27 +259,71 @@ class JioGatewayClient(private val context: Context, var gatewayIp: String) {
 
     /**
      * Verifies the OTP sent to user's mobile.
-     * Strictly requires a valid OTP session cookie.
+     * Sends the captured session cookie.
+     * If verification succeeds (HTTP 200) but response does not contain the SIP configuration XML directly,
+     * it automatically triggers the follow-up provisioning query (ims_request add_req=False) to fetch the XML,
+     * matching the two-step registration flow of JioJoin and jfc_configure.py.
      */
     fun verifyOtp(otp: String): HttpResponse {
         require(otp.matches(Regex("""\d{4,8}"""))) { "OTP must be numeric" }
         val currentCookie = cookie ?: error("No OTP session cookie. Please request OTP first.")
 
-        val headers = mapOf("Cookie" to currentCookie)
+        val headers = linkedMapOf(
+            "Cookie" to currentCookie,
+            "User-Agent" to "JSEAndrd-1.0",
+            "Accept" to "*/*"
+        )
 
-        // Attempt 1: Standard JioJoin / JFC verify: GET /?OTP=<otp> with Cookie
-        val r1 = httpsLocal("GET", "/?OTP=$otp", headers)
-        if (r1.body.contains("<wap-provisioningdoc", ignoreCase = true)) {
-            return r1
+        var verifyResp: HttpResponse? = null
+
+        // Attempt 1: Standard verify on 8443: GET /?OTP=<otp> with Cookie
+        try {
+            val r8443 = httpsLocal("GET", "/?OTP=$otp", headers, port = 8443)
+            verifyResp = r8443
+            if (r8443.body.contains("<wap-provisioningdoc", ignoreCase = true)) {
+                return r8443
+            }
+        } catch (_: Exception) {}
+
+        // Attempt 2: Verify on 7443: GET /?OTP=<otp> with Cookie
+        try {
+            val r7443 = httpsLocal("GET", "/?OTP=$otp", headers, port = 7443)
+            if (verifyResp == null || r7443.status == 200) {
+                verifyResp = r7443
+            }
+            if (r7443.body.contains("<wap-provisioningdoc", ignoreCase = true)) {
+                return r7443
+            }
+        } catch (_: Exception) {}
+
+        // Attempt 3: Verify with mac_address query param
+        try {
+            val rMac = httpsLocal("GET", "/?OTP=$otp&mac_address=$clientMac", headers, port = 8443)
+            if (verifyResp == null || rMac.status == 200) {
+                verifyResp = rMac
+            }
+            if (rMac.body.contains("<wap-provisioningdoc", ignoreCase = true)) {
+                return rMac
+            }
+        } catch (_: Exception) {}
+
+        val finalVerify = verifyResp ?: httpsLocal("GET", "/?OTP=$otp", headers)
+
+        // If OTP verification succeeded with HTTP 200, the device MAC has been whitelisted on the router!
+        // In JioJoin and jfc_configure.py, the router returns HTTP 200 (without XML body).
+        // The SIP provisioning XML is then retrieved by requesting ims_request(add_req=False)!
+        if (finalVerify.status == 200 && !finalVerify.body.contains("<wap-provisioningdoc", ignoreCase = true)) {
+            val provWifi = checkDirectProvisioning(useEthBypass = false)
+            if (provWifi.body.contains("<wap-provisioningdoc", ignoreCase = true)) {
+                return provWifi
+            }
+            val provEth = checkDirectProvisioning(useEthBypass = true)
+            if (provEth.body.contains("<wap-provisioningdoc", ignoreCase = true)) {
+                return provEth
+            }
         }
 
-        // Attempt 2: Fallback with mac_address: GET /?OTP=<otp>&mac_address=<mac> with Cookie
-        val r2 = httpsLocal("GET", "/?OTP=$otp&mac_address=$clientMac", headers)
-        if (r2.body.contains("<wap-provisioningdoc", ignoreCase = true)) {
-            return r2
-        }
-
-        return if (r1.status == 200 && r1.body.isNotEmpty()) r1 else r2
+        return finalVerify
     }
 
     private fun httpPlain(method: String, path: String): HttpResponse {
@@ -236,6 +333,7 @@ class JioGatewayClient(private val context: Context, var gatewayIp: String) {
             val req = buildString {
                 append("$method $path HTTP/1.1\r\n")
                 append("Host: $gatewayIp:8080\r\n")
+                append("User-Agent: JSEAndrd-1.0\r\n")
                 append("Connection: close\r\n\r\n")
             }
             socket.getOutputStream().write(req.toByteArray(Charsets.US_ASCII))
@@ -243,17 +341,21 @@ class JioGatewayClient(private val context: Context, var gatewayIp: String) {
         }
     }
 
-    private fun httpsLocal(method: String, path: String, extra: Map<String, String>): HttpResponse {
-        // Try port 8443 first (JioFiber standard SSL port), fallback to 7443 (JioJoin REST port)
-        val ports = listOf(8443, 7443)
+    private fun httpsLocal(
+        method: String,
+        path: String,
+        extra: Map<String, String>,
+        port: Int? = null
+    ): HttpResponse {
+        val ports = if (port != null) listOf(port) else listOf(8443, 7443)
         var lastException: Exception? = null
 
-        for (port in ports) {
+        for (p in ports) {
             try {
                 val socketFactory = insecureLocalSslFactory()
                 val socket = socketFactory.createSocket() as SSLSocket
                 socket.use { s ->
-                    s.connect(InetSocketAddress(gatewayIp, port), 6000)
+                    s.connect(InetSocketAddress(gatewayIp, p), 6000)
                     val params = s.sslParameters
                     params.serverNames = listOf(javax.net.ssl.SNIHostName("jiofiber.local.html"))
                     s.sslParameters = params
@@ -262,6 +364,12 @@ class JioGatewayClient(private val context: Context, var gatewayIp: String) {
                     val req = buildString {
                         append("$method $path HTTP/1.1\r\n")
                         append("Host: jiofiber.local.html\r\n")
+                        if (!extra.containsKey("User-Agent")) {
+                            append("User-Agent: JSEAndrd-1.0\r\n")
+                        }
+                        if (!extra.containsKey("Accept")) {
+                            append("Accept: */*\r\n")
+                        }
                         append("Connection: close\r\n")
                         extra.forEach { (k, v) -> append("$k: $v\r\n") }
                         append("\r\n")

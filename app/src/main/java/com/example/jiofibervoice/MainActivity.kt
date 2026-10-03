@@ -365,25 +365,24 @@ class MainActivity : Activity(), SipEngine.SipEventListener {
                         append("OTP HTTP: ").append(status).append("\n")
                         append("Cookie: ").append(cookieStr).append("\n")
                         append("Linked number: ").append(linkedNumber)
-                        if (status != 200) {
-                            if (r.rawHeaderLines.isNotEmpty()) {
-                                append("\nHeaders:\n")
-                                for (hl in r.rawHeaderLines.take(5)) {
-                                    append("  ").append(hl).append("\n")
-                                }
+                        // Always show headers for debugging
+                        if (r.rawHeaderLines.isNotEmpty()) {
+                            append("\nHeaders:\n")
+                            for (hl in r.rawHeaderLines.take(8)) {
+                                append("  ").append(hl).append("\n")
                             }
+                        }
+                        if (status == 200 && hasCookie) {
+                            append("Ready! Enter received OTP and tap 'Verify & Save'.")
+                        } else if (status == 200 && !hasCookie) {
+                            append("Router did not return session cookie.\nPlease tap 'Send SMS OTP' again.")
+                        } else {
                             val trimmedBody = r.body.trim()
                             if (trimmedBody.isNotEmpty()) {
                                 append("Body: ").append(trimmedBody.take(400))
                                 if (trimmedBody.length > 400) append("...")
                             } else {
                                 append("Body: (empty)")
-                            }
-                        } else {
-                            if (hasCookie) {
-                                append("\nReady! Enter received OTP and tap 'Verify & Save'.")
-                            } else {
-                                append("\nRouter did not return session cookie. Please tap 'Send SMS OTP' again.")
                             }
                         }
                     }
@@ -445,7 +444,7 @@ class MainActivity : Activity(), SipEngine.SipEventListener {
                     }
 
                     if (r.body.contains("<wap-provisioningdoc", ignoreCase = true)) {
-                        val cfg = SipConfigParser.parse(r.body, client.gatewayIp)
+                        val cfg = SipConfigParser.parse(r.body, c.gatewayIp)
                         cfg.saveToPrefs(this@MainActivity)
                         appendLog("[GATEWAY] Successfully parsed and saved SIP config for +${cfg.cleanUsername}")
                         runOnUiThread {
