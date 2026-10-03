@@ -172,28 +172,23 @@ class JioGatewayClient(private val context: Context, var gatewayIp: String) {
     fun requestOtp(): HttpResponse {
         cookie = null
 
-        // 1. Probe /request_account on port 7443 and 8080 (as JioJoin does before registering)
-        // Some ONT firmware versions set session cookies on /request_account
-        try {
-            val acc7443 = httpsLocal("GET", "/request_account", mapOf("User-Agent" to "JSEAndrd-1.0"), port = 7443)
-            extractAndSaveCookie(acc7443)
-        } catch (_: Exception) {}
+        // 1. Try JUIC query on 8443 matching jfc_configure.py (Host: jiofiber.local.html)
+        val juicQuery = buildJuicQuery(opTypeAdd = true, isEth = false)
+        val plainHeaders = mapOf("Host" to "jiofiber.local.html")
+        val rJuic = try {
+            val r = httpsLocal("GET", "/?$juicQuery&", plainHeaders, port = 8443)
+            extractAndSaveCookie(r)
+            r
+        } catch (_: Exception) { null }
 
-        if (cookie == null) {
-            try {
-                val acc8080 = httpPlain("GET", "/request_account")
-                extractAndSaveCookie(acc8080)
-            } catch (_: Exception) {}
+        if (cookie != null && rJuic != null) {
+            return rJuic
         }
 
         // 2. Canonical WITS OTP request on 8443 (Discussion #70 reference query)
         val witsQuery = buildWitsQuery(opTypeAdd = true, isEth = false)
-        val witsHeaders = mapOf(
-            "User-Agent" to "RCSAndrd-5.3",
-            "Accept" to "*/*"
-        )
         val rWits = try {
-            val r = httpsLocal("GET", "/?$witsQuery", witsHeaders, port = 8443)
+            val r = httpsLocal("GET", "/?$witsQuery", plainHeaders, port = 8443)
             extractAndSaveCookie(r)
             r
         } catch (_: Exception) { null }
@@ -202,35 +197,30 @@ class JioGatewayClient(private val context: Context, var gatewayIp: String) {
             return rWits
         }
 
-        // 3. Try with gateway IP in Host header if domain host didn't yield cookie
-        val ipHostHeaders = mapOf(
-            "Host" to "$gatewayIp:8443",
-            "User-Agent" to "RCSAndrd-5.3",
-            "Accept" to "*/*"
-        )
-        val rWitsIp = try {
-            val r = httpsLocal("GET", "/?$witsQuery", ipHostHeaders, port = 8443)
+        // 3. Try with port in Host header
+        val portHostHeaders = mapOf("Host" to "jiofiber.local.html:8443")
+        val rWitsPort = try {
+            val r = httpsLocal("GET", "/?$witsQuery", portHostHeaders, port = 8443)
             extractAndSaveCookie(r)
             r
         } catch (_: Exception) { null }
 
-        if (cookie != null && rWitsIp != null) {
-            return rWitsIp
+        if (cookie != null && rWitsPort != null) {
+            return rWitsPort
         }
 
-        // 4. Fallback to JUIC query on 8443 (jfc_configure.py format)
-        val juicQuery = buildJuicQuery(opTypeAdd = true, isEth = false)
-        val juicHeaders = mapOf(
-            "User-Agent" to "JSEAndrd-1.0",
-            "Accept" to "*/*"
-        )
-        val rJuic = try {
-            val r = httpsLocal("GET", "/?$juicQuery", juicHeaders, port = 8443)
+        // 4. Try on port 7443
+        val r7443 = try {
+            val r = httpsLocal("GET", "/?$juicQuery&", plainHeaders, port = 7443)
             extractAndSaveCookie(r)
             r
         } catch (_: Exception) { null }
 
-        return rWits ?: rWitsIp ?: rJuic ?: httpsLocal("GET", "/?$witsQuery", emptyMap(), port = 8443)
+        if (cookie != null && r7443 != null) {
+            return r7443
+        }
+
+        return rJuic ?: rWits ?: rWitsPort ?: r7443 ?: httpsLocal("GET", "/?$witsQuery", emptyMap(), port = 8443)
     }
 
     private fun extractAndSaveCookie(response: HttpResponse) {
@@ -297,6 +287,7 @@ class JioGatewayClient(private val context: Context, var gatewayIp: String) {
         require(otp.matches(Regex("""\d{4,8}"""))) { "OTP must be numeric" }
 
         val headers = linkedMapOf<String, String>(
+            "Host" to "jiofiber.local.html",
             "User-Agent" to "RCSAndrd-5.3",
             "Accept" to "*/*"
         )

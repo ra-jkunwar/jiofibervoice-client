@@ -16,7 +16,10 @@ data class SipConfig(
     val gatewayIp: String = ""
 ) {
     val cleanUsername: String
-        get() = username.trim().removePrefix("+")
+        get() {
+            val userOnly = username.trim().removePrefix("+").substringBefore('@')
+            return if (userOnly.length == 10 && !userOnly.startsWith("91")) "91$userOnly" else userOnly
+        }
 
     val sipAuthId: String
         get() = if (privateIdentity.isNotBlank()) {

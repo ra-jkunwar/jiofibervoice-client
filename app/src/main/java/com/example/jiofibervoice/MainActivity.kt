@@ -420,19 +420,13 @@ class MainActivity : Activity(), SipEngine.SipEventListener {
                 otpResultText.text = "Please enter the 4 to 8 digit OTP received on your mobile"
                 return@setOnClickListener
             }
-            val client = gatewayClient
-            if (client?.cookie.isNullOrBlank()) {
-                otpResultText.setTextColor(Color.parseColor("#DC2626"))
-                otpResultText.text = "No OTP session cookie. Please tap 'Send SMS OTP' first."
-                return@setOnClickListener
-            }
             otpResultText.setTextColor(Color.parseColor("#1D4ED8"))
             otpResultText.text = "Verifying OTP ($otp)..."
             btnVerifyOtp.isEnabled = false
 
             Thread {
                 try {
-                    val c = gatewayClient ?: return@Thread
+                    val c = gatewayClient ?: JioGatewayClient(editGatewayIp.text.toString().trim()).also { gatewayClient = it }
                     val cookieInfo = c.cookie ?: "None"
                     appendLog("[GATEWAY] Sending OTP verification for $otp with Cookie: $cookieInfo")
                     val r = c.verifyOtp(otp)
