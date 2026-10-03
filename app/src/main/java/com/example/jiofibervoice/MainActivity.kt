@@ -426,7 +426,7 @@ class MainActivity : Activity(), SipEngine.SipEventListener {
 
             Thread {
                 try {
-                    val c = gatewayClient ?: JioGatewayClient(editGatewayIp.text.toString().trim()).also { gatewayClient = it }
+                    val c = gatewayClient ?: JioGatewayClient(this@MainActivity, gatewayIpEdit.text.toString().trim()).also { gatewayClient = it }
                     val cookieInfo = c.cookie ?: "None"
                     appendLog("[GATEWAY] Sending OTP verification for $otp with Cookie: $cookieInfo")
                     val r = c.verifyOtp(otp)
