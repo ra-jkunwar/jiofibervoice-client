@@ -302,12 +302,18 @@ class SipEngine(private val context: Context) {
             401, 407 -> {
                 stopRingbackTone()
                 val authHeader = msg.header("Proxy-Authenticate") ?: msg.header("WWW-Authenticate")
-                if (authHeader != null && activeCallCSeq <= 2) {
-                    log("Authenticating INVITE...")
+                if (authHeader != null && activeCallCSeq <= 3) {
+                    log("Authenticating INVITE (CSeq $activeCallCSeq with ${if (msg.statusCode == 407) "Proxy-Authenticate" else "WWW-Authenticate"})...")
                     sendAck(config, msg)
 
                     activeCallCSeq++
-                    val uri = "sip:${activeCallTarget}@${config.realm}?phone-context=${config.realm}&user=phone"
+                    // Attempt 1 (CSeq 2): Request-URI with parameters per RFC 3261
+                    // Attempt 2 (CSeq 3): Clean Request-URI without query parameters
+                    val uri = if (activeCallCSeq <= 2L) {
+                        "sip:${activeCallTarget}@${config.realm}?phone-context=${config.realm}&user=phone"
+                    } else {
+                        "sip:${activeCallTarget}@${config.realm}"
+                    }
                     val authVal = authHeaderValue(config, "INVITE", uri, authHeader)
                     val isProxy = msg.statusCode == 407
                     sendInvite(config, activeCallTarget, authVal, isProxy)

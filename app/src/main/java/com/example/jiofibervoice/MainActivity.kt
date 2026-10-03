@@ -372,10 +372,8 @@ class MainActivity : Activity(), SipEngine.SipEventListener {
                                 append("  ").append(hl).append("\n")
                             }
                         }
-                        if (status == 200 && hasCookie) {
-                            append("Ready! Enter received OTP and tap 'Verify & Save'.")
-                        } else if (status == 200 && !hasCookie) {
-                            append("Router did not return session cookie.\nPlease tap 'Send SMS OTP' again.")
+                        if (status == 200) {
+                            append("\nOTP dispatched! Enter received OTP and tap 'Verify & Save'.")
                         } else {
                             val trimmedBody = r.body.trim()
                             if (trimmedBody.isNotEmpty()) {
@@ -388,7 +386,7 @@ class MainActivity : Activity(), SipEngine.SipEventListener {
                     }
 
                     runOnUiThread {
-                        otpResultText.setTextColor(if (isSuccess) Color.parseColor("#059669") else Color.parseColor("#DC2626"))
+                        otpResultText.setTextColor(if (status == 200) Color.parseColor("#059669") else Color.parseColor("#DC2626"))
                         otpResultText.text = msg
                         btnRequestOtp.isEnabled = true
                         updateVerifyButtonState()
@@ -510,14 +508,14 @@ class MainActivity : Activity(), SipEngine.SipEventListener {
         val otpLen = otpInputEdit.text.toString().trim().length
         val hasOtpEntered = otpLen in 4..8
         val hasCookie = !gatewayClient?.cookie.isNullOrBlank()
-        val canVerify = hasOtpEntered && hasCookie
+        val canVerify = hasOtpEntered
 
         runOnUiThread {
             btnVerifyOtp.isEnabled = canVerify
             btnVerifyOtp.alpha = if (canVerify) 1.0f else 0.4f
             btnVerifyOtp.text = when {
-                !hasCookie -> "Verify & Save (Request OTP First)"
                 !hasOtpEntered -> "Enter OTP to Verify"
+                hasCookie -> "Verify & Save (Cookie Ready)"
                 else -> "Verify & Save"
             }
         }
@@ -651,6 +649,21 @@ class MainActivity : Activity(), SipEngine.SipEventListener {
             activeCallRemoteText.text = remoteNumber
             val regSt = sipService?.sipEngine?.registrationState ?: SipEngine.RegistrationState.UNREGISTERED
             updateUiForStates(regSt, state)
+            when (state) {
+                SipEngine.CallState.ENDED -> {
+                    dialerStatusHint.text = message
+                    dialerStatusHint.setTextColor(Color.parseColor("#DC2626"))
+                }
+                SipEngine.CallState.CONNECTED -> {
+                    dialerStatusHint.text = "In Call with $remoteNumber"
+                    dialerStatusHint.setTextColor(Color.parseColor("#16A34A"))
+                }
+                SipEngine.CallState.CALLING, SipEngine.CallState.RINGING -> {
+                    dialerStatusHint.text = "$message ($remoteNumber)"
+                    dialerStatusHint.setTextColor(Color.parseColor("#1D4ED8"))
+                }
+                else -> {}
+            }
         }
     }
 
