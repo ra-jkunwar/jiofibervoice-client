@@ -23,7 +23,37 @@ class SipEngine(private val context: Context) {
         private const val TAG = "SipEngine"
         // User agent string exactly matching JioJoin / Discussion #70 SIP captures
         private const val USER_AGENT = "itsyourap/android RCSAndrd/1.2.4 JUICEJSE/1.4.2.11"
+
+        /**
+         * Normalizes dialed numbers for Jio IMS.
+         * Fixed voice on Jio IMS expects Indian mobile numbers to start with 0 (e.g. 09876543210).
+         */
+        fun normalizeDialNumber(raw: String): String {
+            val digits = raw.trim().replace(Regex("""[^\d+]"""), "")
+            val withoutPlus = digits.removePrefix("+")
+            return when {
+                // Indian number with country code 91: e.g. 919876543210 (12 digits) -> 09876543210
+                withoutPlus.startsWith("91") && withoutPlus.length == 12 -> "0" + withoutPlus.drop(2)
+                // 10-digit mobile or local number: e.g. 9876543210 -> 09876543210
+                withoutPlus.length == 10 -> "0$withoutPlus"
+                // Already starts with 0: e.g. 09876543210 or 022... -> keep as is
+                withoutPlus.startsWith("0") -> withoutPlus
+                // Short codes e.g. 100, 198 -> keep as is
+                withoutPlus.length in 3..5 -> withoutPlus
+                else -> "0$withoutPlus"
+            }
+        }
+
+        fun formatUuid(uuid: String): String {
+            val trimmed = uuid.trim().removeSurrounding("<", ">").removePrefix("urn:uuid:").removePrefix("urn:UUID:")
+            return if (trimmed.matches(Regex("""[0-9a-fA-F\-]{36}"""))) {
+                trimmed
+            } else {
+                "00000000-0000-1000-8000-AABBCCDDEEFF"
+            }
+        }
     }
+
 
     enum class RegistrationState {
         UNREGISTERED,
@@ -982,35 +1012,6 @@ class SipEngine(private val context: Context) {
         val from = msg.from
         val numMatch = Regex("""sip:(\+?\d+)@""", RegexOption.IGNORE_CASE).find(from)
         return numMatch?.groupValues?.get(1) ?: from.substringBefore('>')
-    }
-
-    /**
-     * Normalizes dialed numbers for Jio IMS.
-     * Fixed voice on Jio IMS expects Indian mobile numbers to start with 0 (e.g. 09876543210).
-     */
-    private fun normalizeDialNumber(raw: String): String {
-        val digits = raw.trim().replace(Regex("""[^\d+]"""), "")
-        val withoutPlus = digits.removePrefix("+")
-        return when {
-            // Indian number with country code 91: e.g. 919876543210 (12 digits) -> 09876543210
-            withoutPlus.startsWith("91") && withoutPlus.length == 12 -> "0" + withoutPlus.drop(2)
-            // 10-digit mobile or local number: e.g. 9876543210 -> 09876543210
-            withoutPlus.length == 10 -> "0$withoutPlus"
-            // Already starts with 0: e.g. 09876543210 or 022... -> keep as is
-            withoutPlus.startsWith("0") -> withoutPlus
-            // Short codes e.g. 100, 198 -> keep as is
-            withoutPlus.length in 3..5 -> withoutPlus
-            else -> "0$withoutPlus"
-        }
-    }
-
-    private fun formatUuid(uuid: String): String {
-        val trimmed = uuid.trim().removeSurrounding("<", ">").removePrefix("urn:uuid:").removePrefix("urn:UUID:")
-        return if (trimmed.matches(Regex("""[0-9a-fA-F\-]{36}"""))) {
-            trimmed
-        } else {
-            "00000000-0000-1000-8000-AABBCCDDEEFF"
-        }
     }
 
     private val localIp: String

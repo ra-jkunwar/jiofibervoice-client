@@ -1,0 +1,252 @@
+package com.example.jiofibervoice
+
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.util.Collections
+
+/**
+ * Central Call Controller decoupling call logic, audio management, and SIP/RTP session
+ * from MainActivity lifecycle. Survives Activity destruction, screen lock, and app switching.
+ */
+class CallController private constructor(private val appContext: Context) : SipEngine.SipEventListener {
+
+    companion object {
+        @Volatile
+        private var instance: CallController? = null
+
+        fun getInstance(context: Context): CallController {
+            return instance ?: synchronized(this) {
+                instance ?: CallController(context.applicationContext).also { instance = it }
+            }
+        }
+    }
+
+    val sipEngine = SipEngine(appContext)
+    val callHistory = CallHistoryManager(appContext)
+    val contacts = ContactsManager(appContext)
+    val audioManagerHelper = AudioManagerHelper(appContext)
+    val wakeLockHelper = CallWakeLockHelper(appContext)
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var callStartTimeMs = 0L
+
+    // Observable StateFlows
+    private val _callState = MutableStateFlow(SipEngine.CallState.IDLE)
+    val callState: StateFlow<SipEngine.CallState> = _callState.asStateFlow()
+
+    private val _registrationState = MutableStateFlow(SipEngine.RegistrationState.UNREGISTERED)
+    val registrationState: StateFlow<SipEngine.RegistrationState> = _registrationState.asStateFlow()
+
+    private val _activeRemoteNumber = MutableStateFlow("")
+    val activeRemoteNumber: StateFlow<String> = _activeRemoteNumber.asStateFlow()
+
+    private val _activeCallerName = MutableStateFlow<String?>(null)
+    val activeCallerName: StateFlow<String?> = _activeCallerName.asStateFlow()
+
+    private val _callDurationSec = MutableStateFlow(0L)
+    val callDurationSec: StateFlow<Long> = _callDurationSec.asStateFlow()
+
+    private val _audioRoute = MutableStateFlow(AudioRoute.EARPIECE)
+    val audioRoute: StateFlow<AudioRoute> = _audioRoute.asStateFlow()
+
+    private val _isMuted = MutableStateFlow(false)
+    val isMuted: StateFlow<Boolean> = _isMuted.asStateFlow()
+
+    private val _isSpeakerOn = MutableStateFlow(false)
+    val isSpeakerOn: StateFlow<Boolean> = _isSpeakerOn.asStateFlow()
+
+    private val _isHeld = MutableStateFlow(false)
+    val isHeld: StateFlow<Boolean> = _isHeld.asStateFlow()
+
+    private val _rtpDiagnostics = MutableStateFlow(sipEngine.rtpEngine.getDiagnostics())
+    val rtpDiagnostics: StateFlow<RtpDiagnostics> = _rtpDiagnostics.asStateFlow()
+
+    private val logList = Collections.synchronizedList(mutableListOf<String>())
+    private val _sipLogs = MutableStateFlow<List<String>>(emptyList())
+    val sipLogs: StateFlow<List<String>> = _sipLogs.asStateFlow()
+
+    var onCallStateListener: ((SipEngine.CallState, String, String) -> Unit)? = null
+    var onIncomingCallListener: ((String) -> Unit)? = null
+
+    private var currentCallDirection = CallType.OUTGOING
+
+    private val callTimerRunnable = object : Runnable {
+        override fun run() {
+            if (_callState.value == SipEngine.CallState.CONNECTED && callStartTimeMs > 0L) {
+                val elapsed = (System.currentTimeMillis() - callStartTimeMs) / 1000
+                _callDurationSec.value = elapsed
+                mainHandler.postDelayed(this, 1000L)
+            }
+        }
+    }
+
+    private val telemetryPollRunnable = object : Runnable {
+        override fun run() {
+            _rtpDiagnostics.value = sipEngine.rtpEngine.getDiagnostics()
+            if (_callState.value in listOf(SipEngine.CallState.CALLING, SipEngine.CallState.RINGING, SipEngine.CallState.CONNECTED)) {
+                mainHandler.postDelayed(this, 1000L)
+            }
+        }
+    }
+
+    init {
+        sipEngine.listener = this
+    }
+
+    fun startCall(targetNumber: String) {
+        val clean = targetNumber.trim()
+        if (clean.isEmpty()) return
+
+        currentCallDirection = CallType.OUTGOING
+        _activeRemoteNumber.value = clean
+        _activeCallerName.value = contacts.resolveContactName(clean)
+        _callDurationSec.value = 0L
+        callStartTimeMs = 0L
+
+        wakeLockHelper.acquireLocks()
+        audioManagerHelper.startCallAudio(useSpeaker = _isSpeakerOn.value)
+
+        // Ensure configured and started
+        val cfg = SipConfig.loadFromPrefs(appContext)
+        if (cfg != null && sipEngine.registrationState != SipEngine.RegistrationState.REGISTERED) {
+            sipEngine.start(cfg)
+        }
+
+        sipEngine.makeCall(clean)
+        mainHandler.post(telemetryPollRunnable)
+    }
+
+    fun answerCall() {
+        audioManagerHelper.startCallAudio(useSpeaker = _isSpeakerOn.value)
+        wakeLockHelper.acquireLocks()
+        sipEngine.answerCall()
+        mainHandler.post(telemetryPollRunnable)
+    }
+
+    fun declineCall() {
+        recordCall(CallType.REJECTED, _activeRemoteNumber.value, _activeCallerName.value, 0L)
+        sipEngine.declineCall()
+        cleanupCall()
+    }
+
+    fun endCall() {
+        val duration = _callDurationSec.value
+        recordCall(currentCallDirection, _activeRemoteNumber.value, _activeCallerName.value, duration)
+        sipEngine.endCall()
+        cleanupCall()
+    }
+
+    fun toggleMute(): Boolean {
+        val newMute = !sipEngine.rtpEngine.isMuted
+        sipEngine.rtpEngine.isMuted = newMute
+        _isMuted.value = newMute
+        return newMute
+    }
+
+    fun toggleSpeaker(): Boolean {
+        val newSpeaker = !sipEngine.rtpEngine.isSpeakerOn
+        sipEngine.rtpEngine.isSpeakerOn = newSpeaker
+        audioManagerHelper.setSpeakerphone(newSpeaker)
+        _isSpeakerOn.value = newSpeaker
+        _audioRoute.value = audioManagerHelper.currentRoute
+        return newSpeaker
+    }
+
+    fun toggleHold(): Boolean {
+        val newHold = !sipEngine.rtpEngine.isHeld
+        sipEngine.rtpEngine.isHeld = newHold
+        _isHeld.value = newHold
+        return newHold
+    }
+
+    fun sendDtmf(digit: Char) {
+        sipEngine.sendDtmf(digit)
+    }
+
+    private fun cleanupCall() {
+        callStartTimeMs = 0L
+        mainHandler.removeCallbacks(callTimerRunnable)
+        wakeLockHelper.releaseLocks()
+        audioManagerHelper.stopCallAudio()
+        _isMuted.value = false
+        _isHeld.value = false
+        _callDurationSec.value = 0L
+    }
+
+    private fun recordCall(type: CallType, number: String, name: String?, durationSec: Long) {
+        if (number.isNotBlank()) {
+            callHistory.addRecord(
+                CallRecord(
+                    number = number,
+                    name = name,
+                    type = type,
+                    timestamp = System.currentTimeMillis(),
+                    durationSec = durationSec
+                )
+            )
+        }
+    }
+
+    // SipEventListener Implementation
+    override fun onRegistrationStateChanged(state: SipEngine.RegistrationState, message: String) {
+        mainHandler.post {
+            _registrationState.value = state
+        }
+    }
+
+    override fun onCallStateChanged(state: SipEngine.CallState, remoteNumber: String, message: String) {
+        mainHandler.post {
+            _callState.value = state
+            if (remoteNumber.isNotBlank()) {
+                _activeRemoteNumber.value = remoteNumber
+                _activeCallerName.value = contacts.resolveContactName(remoteNumber)
+            }
+
+            when (state) {
+                SipEngine.CallState.CONNECTED -> {
+                    if (callStartTimeMs == 0L) {
+                        callStartTimeMs = System.currentTimeMillis()
+                        mainHandler.post(callTimerRunnable)
+                    }
+                }
+                SipEngine.CallState.ENDED, SipEngine.CallState.IDLE -> {
+                    cleanupCall()
+                }
+                else -> {}
+            }
+
+            onCallStateListener?.invoke(state, remoteNumber, message)
+        }
+    }
+
+    override fun onIncomingCall(callerNumber: String) {
+        mainHandler.post {
+            currentCallDirection = CallType.INCOMING
+            _activeRemoteNumber.value = callerNumber
+            _activeCallerName.value = contacts.resolveContactName(callerNumber)
+            _callState.value = SipEngine.CallState.RINGING
+            wakeLockHelper.acquireLocks()
+            onIncomingCallListener?.invoke(callerNumber)
+        }
+    }
+
+    override fun onSipLog(log: String) {
+        logList.add(log)
+        while (logList.size > 500) {
+            logList.removeAt(0)
+        }
+        mainHandler.post {
+            _sipLogs.value = synchronized(logList) { logList.toList() }
+        }
+    }
+
+    fun clearLogs() {
+        logList.clear()
+        _sipLogs.value = emptyList()
+    }
+}
+

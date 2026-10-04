@@ -18,12 +18,16 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.util.Log
 
-class SipService : Service(), SipEngine.SipEventListener {
+/**
+ * Foreground Android Service maintaining SIP connectivity and active call audio
+ * independently of Activity lifecycle. Survives screen off and app switching.
+ */
+class SipService : Service() {
 
     companion object {
         private const val TAG = "SipService"
-        const val CHANNEL_ID_STATUS = "jiofiber_voice_status"
-        const val CHANNEL_ID_CALL = "jiofiber_voice_call"
+        const val CHANNEL_ID_STATUS = "voice_dialer_status"
+        const val CHANNEL_ID_CALL = "voice_dialer_call"
         const val NOTIFICATION_ID_STATUS = 1001
         const val NOTIFICATION_ID_CALL = 1002
 
@@ -32,18 +36,20 @@ class SipService : Service(), SipEngine.SipEventListener {
         const val ACTION_ANSWER = "com.example.jiofibervoice.ACTION_ANSWER"
         const val ACTION_DECLINE = "com.example.jiofibervoice.ACTION_DECLINE"
         const val ACTION_HANGUP = "com.example.jiofibervoice.ACTION_HANGUP"
+        const val ACTION_MUTE = "com.example.jiofibervoice.ACTION_MUTE"
+        const val ACTION_SPEAKER = "com.example.jiofibervoice.ACTION_SPEAKER"
 
-        var engine: SipEngine? = null
+        var isServiceRunning = false
             private set
     }
 
     inner class LocalBinder : Binder() {
         val service: SipService get() = this@SipService
-        val sipEngine: SipEngine get() = this@SipService.sipEngine
+        val callController: CallController get() = this@SipService.callController
     }
 
     private val binder = LocalBinder()
-    lateinit var sipEngine: SipEngine
+    lateinit var callController: CallController
         private set
 
     private var ringtone: Ringtone? = null
@@ -51,24 +57,33 @@ class SipService : Service(), SipEngine.SipEventListener {
 
     override fun onCreate() {
         super.onCreate()
-        sipEngine = SipEngine(applicationContext)
-        sipEngine.listener = this
-        engine = sipEngine
+        isServiceRunning = true
+        callController = CallController.getInstance(applicationContext)
         vibrator = getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
         createNotificationChannels()
+
+        // Wire listener callbacks
+        callController.onCallStateListener = { state, remoteNum, _ ->
+            onCallStateChanged(state, remoteNum)
+        }
+
+        callController.onIncomingCallListener = { callerNum ->
+            onIncomingCall(callerNum)
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> {
-                startForegroundNotification("JioFiber Voice Ready", "Connecting...")
+                startForegroundStatusNotification("Voice Dialer Ready", "Connecting to voice service...")
                 val cfg = SipConfig.loadFromPrefs(applicationContext)
                 if (cfg != null) {
-                    sipEngine.start(cfg)
+                    callController.sipEngine.start(cfg)
                 }
             }
             ACTION_STOP -> {
-                sipEngine.stop()
+                callController.endCall()
+                callController.sipEngine.stop()
                 stopRinging()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
@@ -76,17 +91,25 @@ class SipService : Service(), SipEngine.SipEventListener {
             ACTION_ANSWER -> {
                 stopRinging()
                 cancelCallNotification()
-                sipEngine.answerCall()
+                callController.answerCall()
             }
             ACTION_DECLINE -> {
                 stopRinging()
                 cancelCallNotification()
-                sipEngine.declineCall()
+                callController.declineCall()
             }
             ACTION_HANGUP -> {
                 stopRinging()
                 cancelCallNotification()
-                sipEngine.endCall()
+                callController.endCall()
+            }
+            ACTION_MUTE -> {
+                callController.toggleMute()
+                updateCallNotification(callController.activeRemoteNumber.value, callController.callState.value)
+            }
+            ACTION_SPEAKER -> {
+                callController.toggleSpeaker()
+                updateCallNotification(callController.activeRemoteNumber.value, callController.callState.value)
             }
         }
         return START_STICKY
@@ -98,20 +121,20 @@ class SipService : Service(), SipEngine.SipEventListener {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(NotificationManager::class.java)
 
-            // Status channel (Low priority, persistent)
+            // Status channel (Low priority, persistent background connection)
             val statusChannel = NotificationChannel(
                 CHANNEL_ID_STATUS,
-                "JioFiber Voice Service Status",
+                "Voice Service Status",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Shows active registration and background connection"
+                description = "Shows service readiness and background registration"
                 setShowBadge(false)
             }
 
-            // Call channel (High priority, heads-up notification)
+            // Call channel (High priority, ongoing call controls & alerts)
             val callChannel = NotificationChannel(
                 CHANNEL_ID_CALL,
-                "Incoming and Active Calls",
+                "Active Voice Calls",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
                 description = "Shows incoming call alerts and ongoing call controls"
@@ -130,7 +153,7 @@ class SipService : Service(), SipEngine.SipEventListener {
         }
     }
 
-    private fun startForegroundNotification(title: String, content: String) {
+    private fun startForegroundStatusNotification(title: String, content: String) {
         val intent = Intent(this, MainActivity::class.java)
         val pendingIntent = PendingIntent.getActivity(
             this, 0, intent,
@@ -147,52 +170,85 @@ class SipService : Service(), SipEngine.SipEventListener {
         val notification = notifBuilder
             .setContentTitle(title)
             .setContentText(content)
-            .setSmallIcon(android.R.drawable.sym_call_outgoing)
+            .setSmallIcon(R.drawable.ic_phone_call)
             .setContentIntent(pendingIntent)
             .setOngoing(true)
             .build()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL
-            } else {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL
-            }
+            val type = ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL
             try {
                 startForeground(NOTIFICATION_ID_STATUS, notification, type)
-            } catch (e: Exception) {
-                Log.w(TAG, "Foreground type phoneCall failed, trying without type: ${e.message}")
-                startForeground(NOTIFICATION_ID_STATUS, notification)
+            } catch (_: Exception) {
+                try {
+                    startForeground(NOTIFICATION_ID_STATUS, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+                } catch (_: Exception) {
+                    startForeground(NOTIFICATION_ID_STATUS, notification)
+                }
             }
         } else {
             startForeground(NOTIFICATION_ID_STATUS, notification)
         }
     }
 
-    private fun updateStatusNotification(title: String, content: String) {
+    private fun updateCallNotification(remoteNumber: String, state: SipEngine.CallState) {
         val nm = getSystemService(NotificationManager::class.java)
-        val intent = Intent(this, MainActivity::class.java)
+
+        val intent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
         val pendingIntent = PendingIntent.getActivity(
-            this, 0, intent,
+            this, 10, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val hangupIntent = Intent(this, SipService::class.java).apply { action = ACTION_HANGUP }
+        val hangupPending = PendingIntent.getService(
+            this, 11, hangupIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val muteIntent = Intent(this, SipService::class.java).apply { action = ACTION_MUTE }
+        val mutePending = PendingIntent.getService(
+            this, 12, muteIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val speakerIntent = Intent(this, SipService::class.java).apply { action = ACTION_SPEAKER }
+        val speakerPending = PendingIntent.getService(
+            this, 13, speakerIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
         val notifBuilder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Notification.Builder(this, CHANNEL_ID_STATUS)
+            Notification.Builder(this, CHANNEL_ID_CALL)
         } else {
             @Suppress("DEPRECATION")
             Notification.Builder(this)
         }
 
+        val statusText = when (state) {
+            SipEngine.CallState.CALLING -> "Calling..."
+            SipEngine.CallState.RINGING -> "Ringing..."
+            SipEngine.CallState.CONNECTED -> "In Call (${if (callController.isMuted.value) "Muted" else if (callController.isSpeakerOn.value) "Speaker" else "Active"})"
+            else -> "Call Active"
+        }
+
+        val muteLabel = if (callController.isMuted.value) "Unmute" else "Mute"
+        val speakerLabel = if (callController.isSpeakerOn.value) "Earpiece" else "Speaker"
+
         val notification = notifBuilder
-            .setContentTitle(title)
-            .setContentText(content)
-            .setSmallIcon(android.R.drawable.sym_call_outgoing)
+            .setContentTitle("Voice Call: $remoteNumber")
+            .setContentText(statusText)
+            .setSmallIcon(R.drawable.ic_phone_call)
             .setContentIntent(pendingIntent)
+            .addAction(R.drawable.ic_mic, muteLabel, mutePending)
+            .addAction(R.drawable.ic_volume_up, speakerLabel, speakerPending)
+            .addAction(R.drawable.ic_phone_hangup, "End Call", hangupPending)
             .setOngoing(true)
             .build()
 
-        nm.notify(NOTIFICATION_ID_STATUS, notification)
+        nm.notify(NOTIFICATION_ID_CALL, notification)
     }
 
     private fun showIncomingCallNotification(caller: String) {
@@ -202,19 +258,19 @@ class SipService : Service(), SipEngine.SipEventListener {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
         val fullScreenPending = PendingIntent.getActivity(
-            this, 1, fullScreenIntent,
+            this, 20, fullScreenIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
         val answerIntent = Intent(this, SipService::class.java).apply { action = ACTION_ANSWER }
         val answerPending = PendingIntent.getService(
-            this, 2, answerIntent,
+            this, 21, answerIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
         val declineIntent = Intent(this, SipService::class.java).apply { action = ACTION_DECLINE }
         val declinePending = PendingIntent.getService(
-            this, 3, declineIntent,
+            this, 22, declineIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
@@ -226,13 +282,13 @@ class SipService : Service(), SipEngine.SipEventListener {
         }
 
         val notification = notifBuilder
-            .setContentTitle("Incoming JioFiber Call")
-            .setContentText("Call from $caller")
-            .setSmallIcon(android.R.drawable.sym_call_incoming)
+            .setContentTitle("Incoming Call")
+            .setContentText("Incoming call from $caller")
+            .setSmallIcon(R.drawable.ic_phone_call)
             .setContentIntent(fullScreenPending)
             .setFullScreenIntent(fullScreenPending, true)
-            .addAction(android.R.drawable.ic_menu_call, "Answer", answerPending)
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Decline", declinePending)
+            .addAction(R.drawable.ic_phone_call, "Answer", answerPending)
+            .addAction(R.drawable.ic_phone_hangup, "Decline", declinePending)
             .setOngoing(true)
             .setAutoCancel(false)
             .build()
@@ -270,52 +326,28 @@ class SipService : Service(), SipEngine.SipEventListener {
         ringtone = null
     }
 
-    // SipEventListener implementation
-    override fun onRegistrationStateChanged(state: SipEngine.RegistrationState, message: String) {
-        val title = when (state) {
-            SipEngine.RegistrationState.REGISTERED -> "JioFiber Voice: Online"
-            SipEngine.RegistrationState.REGISTERING -> "JioFiber Voice: Connecting..."
-            SipEngine.RegistrationState.FAILED -> "JioFiber Voice: Failed"
-            SipEngine.RegistrationState.UNREGISTERED -> "JioFiber Voice: Disconnected"
-        }
-        updateStatusNotification(title, message)
-    }
-
-    override fun onCallStateChanged(state: SipEngine.CallState, remoteNumber: String, message: String) {
+    private fun onCallStateChanged(state: SipEngine.CallState, remoteNumber: String) {
         when (state) {
-            SipEngine.CallState.CONNECTED -> {
+            SipEngine.CallState.CALLING, SipEngine.CallState.RINGING, SipEngine.CallState.CONNECTED -> {
                 stopRinging()
-                cancelCallNotification()
-                updateStatusNotification("JioFiber Call Active", "In call with $remoteNumber")
+                updateCallNotification(remoteNumber, state)
             }
             SipEngine.CallState.ENDED, SipEngine.CallState.IDLE -> {
                 stopRinging()
                 cancelCallNotification()
-                val cfg = SipConfig.loadFromPrefs(applicationContext)
-                val statusTitle = if (sipEngine.registrationState == SipEngine.RegistrationState.REGISTERED) {
-                    "JioFiber Voice: Online (+${cfg?.cleanUsername ?: ""})"
-                } else {
-                    "JioFiber Voice: Disconnected"
-                }
-                updateStatusNotification(statusTitle, "Ready for calls")
             }
-            else -> {}
         }
     }
 
-    override fun onIncomingCall(callerNumber: String) {
+    private fun onIncomingCall(callerNumber: String) {
         startRinging()
         showIncomingCallNotification(callerNumber)
     }
 
-    override fun onSipLog(log: String) {
-        // Log is handled via engine callbacks in UI
-    }
-
     override fun onDestroy() {
         super.onDestroy()
+        isServiceRunning = false
         stopRinging()
-        sipEngine.stop()
-        engine = null
+        cancelCallNotification()
     }
 }

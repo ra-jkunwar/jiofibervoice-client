@@ -53,9 +53,9 @@ jobs:
           which sdkmanager
           sdkmanager --list_installed | head -50
 
-      - name: Build APK
+      - name: Test & Build APK
         run: |
-          gradle assembleDebug --no-daemon --stacktrace
+          gradle testDebugUnitTest assembleDebug --no-daemon --stacktrace
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
