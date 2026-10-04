@@ -311,15 +311,10 @@ class SipEngine(private val context: Context) {
                     sendAck(config, msg)
 
                     activeCallCSeq++
-                    val cleanUri = activeCallCSeq > 2L || lastInviteCleanUri
-                    val uri = if (cleanUri) {
-                        "sip:${activeCallTarget}@${config.realm}"
-                    } else {
-                        "sip:${activeCallTarget}@${config.realm}?phone-context=${config.realm}&user=phone"
-                    }
+                    val uri = if (lastInviteCleanUri) "sip:${activeCallTarget}@${config.realm}" else "sip:${activeCallTarget}@${config.realm};user=phone"
                     val authVal = authHeaderValue(config, "INVITE", uri, authHeader)
                     val isProxy = msg.statusCode == 407
-                    sendInvite(config, activeCallTarget, authVal, isProxy, cleanUri = cleanUri)
+                    sendInvite(config, activeCallTarget, authVal, isProxy, cleanUri = lastInviteCleanUri)
                 } else {
                     postCallState(CallState.ENDED, activeCallTarget, "Call failed: ${msg.statusCode} Auth error")
                 }
@@ -327,14 +322,23 @@ class SipEngine(private val context: Context) {
             403 -> {
                 stopRingbackTone()
                 sendAck(config, msg)
-                if (!lastInviteCleanUri && !isInviteRetry) {
+                val reason = msg.header("Reason") ?: msg.header("Warning") ?: ""
+                log("INVITE received 403 Forbidden: $reason")
+                if (!isInviteRetry) {
                     isInviteRetry = true
                     activeCallCSeq++
-                    log("INVITE received 403 Forbidden with query URI. Retrying with clean URI: sip:${activeCallTarget}@${config.realm}...")
-                    sendInvite(config, activeCallTarget, null, false, cleanUri = true)
+                    val altTarget = if (activeCallTarget.startsWith("0") && activeCallTarget.length == 11) {
+                        "+91" + activeCallTarget.drop(1)
+                    } else if (activeCallTarget.startsWith("+91") && activeCallTarget.length == 13) {
+                        "0" + activeCallTarget.drop(3)
+                    } else {
+                        activeCallTarget
+                    }
+                    log("Retrying INVITE with target $altTarget;user=phone...")
+                    sendInvite(config, altTarget, null, false, cleanUri = false)
                     return
                 }
-                postCallState(CallState.ENDED, activeCallTarget, "Call ended: 403 Forbidden")
+                postCallState(CallState.ENDED, activeCallTarget, "Call ended: 403 Forbidden" + (if (reason.isNotEmpty()) " [$reason]" else ""))
             }
             486 -> {
                 stopRingbackTone()
@@ -471,21 +475,21 @@ class SipEngine(private val context: Context) {
         activeCallToTag = ""
         activeCallCSeq = 1L
         isInviteRetry = false
-        lastInviteCleanUri = false
+        lastInviteCleanUri = true
         activeLocalRtpPort = 52000 + (SecureRandom().nextInt(50) * 2)
 
         postCallState(CallState.CALLING, normalized, "Initiating call to $normalized...")
-        sendInvite(config, normalized, null, false, cleanUri = false)
+        sendInvite(config, normalized, null, false, cleanUri = true)
     }
 
-    private fun sendInvite(config: SipConfig, targetNumber: String, authHeader: String?, isProxy: Boolean, cleanUri: Boolean = false) {
+    private fun sendInvite(config: SipConfig, targetNumber: String, authHeader: String?, isProxy: Boolean, cleanUri: Boolean = true) {
         lastInviteCleanUri = cleanUri
         activeInviteBranch = "z9hG4bK" + randomHex(16)
         val sdp = buildSdp(localIp, activeLocalRtpPort)
         val formattedUuid = formatUuid(config.uuid)
 
-        val reqUri = if (cleanUri) "sip:${targetNumber}@${config.realm}" else "sip:${targetNumber}@${config.realm}?phone-context=${config.realm}&user=phone"
-        val toUri = if (cleanUri) "<sip:${targetNumber}@${config.realm}>" else "<sip:${targetNumber}@${config.realm}?phone-context=${config.realm}&user=phone>"
+        val reqUri = if (cleanUri) "sip:${targetNumber}@${config.realm}" else "sip:${targetNumber}@${config.realm};user=phone"
+        val toUri = if (cleanUri) "<sip:${targetNumber}@${config.realm}>" else "<sip:${targetNumber}@${config.realm};user=phone>"
 
         val inviteReq = buildString {
             append("INVITE $reqUri SIP/2.0\r\n")
@@ -522,7 +526,7 @@ class SipEngine(private val context: Context) {
     private fun sendAck(config: SipConfig, msg: SipMessage) {
         val branch = if (msg.statusCode == 200) "z9hG4bK" + randomHex(16) else activeInviteBranch
         val targetUri = msg.contact?.substringAfter('<')?.substringBefore('>')
-            ?: (if (lastInviteCleanUri) "sip:${activeCallTarget}@${config.realm}" else "sip:${activeCallTarget}@${config.realm}?phone-context=${config.realm}&user=phone")
+            ?: (if (lastInviteCleanUri) "sip:${activeCallTarget}@${config.realm}" else "sip:${activeCallTarget}@${config.realm};user=phone")
         val ack = buildString {
             append("ACK $targetUri SIP/2.0\r\n")
             append("Via: SIP/2.0/TLS ${localIp}:${localPort};rkeep=180;branch=$branch\r\n")
@@ -541,7 +545,7 @@ class SipEngine(private val context: Context) {
         val branch = "z9hG4bK" + randomHex(16)
         activeCallCSeq++
         val targetUri = msg.contact?.substringAfter('<')?.substringBefore('>')
-            ?: (if (lastInviteCleanUri) "sip:${activeCallTarget}@${config.realm}" else "sip:${activeCallTarget}@${config.realm}?phone-context=${config.realm}&user=phone")
+            ?: (if (lastInviteCleanUri) "sip:${activeCallTarget}@${config.realm}" else "sip:${activeCallTarget}@${config.realm};user=phone")
         val prack = buildString {
             append("PRACK $targetUri SIP/2.0\r\n")
             append("Via: SIP/2.0/TLS ${localIp}:${localPort};rkeep=180;branch=$branch\r\n")
@@ -617,7 +621,7 @@ class SipEngine(private val context: Context) {
         if (callState == CallState.CONNECTED && config != null && activeCallId.isNotEmpty()) {
             val branch = "z9hG4bK" + randomHex(16)
             activeCallCSeq++
-            val byeTarget = if (activeRemoteContact.isNotEmpty()) activeRemoteContact else (if (lastInviteCleanUri) "sip:${activeCallTarget}@${config.realm}" else "sip:${activeCallTarget}@${config.realm}?phone-context=${config.realm}&user=phone")
+            val byeTarget = if (activeRemoteContact.isNotEmpty()) activeRemoteContact else (if (lastInviteCleanUri) "sip:${activeCallTarget}@${config.realm}" else "sip:${activeCallTarget}@${config.realm};user=phone")
             val bye = buildString {
                 append("BYE $byeTarget SIP/2.0\r\n")
                 append("Via: SIP/2.0/TLS ${localIp}:${localPort};rkeep=180;branch=$branch\r\n")
@@ -632,7 +636,7 @@ class SipEngine(private val context: Context) {
             sendRaw(bye)
         } else if (callState == CallState.CALLING || callState == CallState.RINGING) {
             if (config != null && activeCallId.isNotEmpty()) {
-                val cancelTarget = if (lastInviteCleanUri) "sip:${activeCallTarget}@${config.realm}" else "sip:${activeCallTarget}@${config.realm}?phone-context=${config.realm}&user=phone"
+                val cancelTarget = if (lastInviteCleanUri) "sip:${activeCallTarget}@${config.realm}" else "sip:${activeCallTarget}@${config.realm};user=phone"
                 val cancel = buildString {
                     append("CANCEL $cancelTarget SIP/2.0\r\n")
                     append("Via: SIP/2.0/TLS ${localIp}:${localPort};rkeep=180;branch=$activeInviteBranch\r\n")

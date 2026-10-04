@@ -412,15 +412,58 @@ class JioGatewayClient(private val context: Context, var gatewayIp: String) {
     }
 
     private fun readHttp(socket: Socket): HttpResponse {
-        val input = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
-        val statusLine = input.readLine() ?: error("Empty HTTP response")
+        val inStream = socket.getInputStream()
+        val rawBuffer = java.io.ByteArrayOutputStream()
+        val temp = ByteArray(4096)
+
+        var headerEnd = -1
+        var delimLen = 0
+
+        while (true) {
+            val n = inStream.read(temp)
+            if (n < 0) break
+            rawBuffer.write(temp, 0, n)
+
+            val currentBytes = rawBuffer.toByteArray()
+            if (headerEnd == -1) {
+                val found = findHeaderDelimiter(currentBytes)
+                if (found != null) {
+                    headerEnd = found.first
+                    delimLen = found.second
+                }
+            }
+
+            if (headerEnd != -1) {
+                val headerText = String(currentBytes, 0, headerEnd, Charsets.UTF_8)
+                val cl = extractContentLength(headerText)
+                if (cl != null) {
+                    val bodyStart = headerEnd + delimLen
+                    val bodyRead = currentBytes.size - bodyStart
+                    if (bodyRead >= cl) {
+                        break
+                    }
+                }
+            }
+        }
+
+        val allBytes = rawBuffer.toByteArray()
+        val actualHeaderEnd = if (headerEnd != -1) headerEnd else allBytes.size
+        val actualDelimLen = if (headerEnd != -1) delimLen else 0
+
+        val headerText = String(allBytes, 0, actualHeaderEnd, Charsets.UTF_8)
+        // Normalize line breaks: embedded router firmware (JUICEJFV-1.5.4) emits \r\r\n which prematurely truncated BufferedReader
+        val normalized = headerText.replace("\r\r\n", "\n").replace("\r\n", "\n").replace('\r', '\n')
+        val lines = normalized.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
+
+        val statusLine = lines.firstOrNull() ?: error("Empty HTTP response")
         val status = statusLine.split(" ").getOrNull(1)?.toIntOrNull() ?: -1
+
         val headers = linkedMapOf<String, String>()
         val rawHeaderLines = mutableListOf<String>()
         val setCookieLines = mutableListOf<String>()
-        while (true) {
-            val line = input.readLine() ?: break
-            if (line.isEmpty()) break
+
+        for (i in 1 until lines.size) {
+            val line = lines[i]
             rawHeaderLines.add(line)
             val idx = line.indexOf(':')
             if (idx > 0) {
@@ -436,57 +479,50 @@ class JioGatewayClient(private val context: Context, var gatewayIp: String) {
                 }
             }
         }
+
         if (setCookieLines.isNotEmpty() && !headers.containsKey("set-cookie")) {
             headers["set-cookie"] = setCookieLines.joinToString("; ")
         }
-        val contentLength = headers["content-length"]?.toIntOrNull()
-        val isChunked = headers["transfer-encoding"]?.contains("chunked", ignoreCase = true) == true
 
-        val body = try {
-            when {
-                contentLength != null && contentLength >= 0 -> {
-                    val chars = CharArray(contentLength)
-                    var read = 0
-                    while (read < contentLength) {
-                        val n = input.read(chars, read, contentLength - read)
-                        if (n < 0) break
-                        read += n
-                    }
-                    String(chars, 0, read)
-                }
-                isChunked -> {
-                    readChunkedBody(input)
-                }
-                else -> {
-                    // Read until EOF
-                    input.readText()
-                }
+        val bodyStart = actualHeaderEnd + actualDelimLen
+        val cl = headers["content-length"]?.toIntOrNull()
+        val bodyBytes = if (bodyStart < allBytes.size) {
+            if (cl != null && cl >= 0 && (bodyStart + cl) <= allBytes.size) {
+                allBytes.copyOfRange(bodyStart, bodyStart + cl)
+            } else {
+                allBytes.copyOfRange(bodyStart, allBytes.size)
             }
-        } catch (e: Exception) {
-            ""
+        } else {
+            ByteArray(0)
         }
+
+        val body = String(bodyBytes, Charsets.UTF_8)
         return HttpResponse(status, headers, rawHeaderLines, body)
     }
 
-    private fun readChunkedBody(input: BufferedReader): String {
-        val sb = StringBuilder()
-        while (true) {
-            val line = input.readLine() ?: break
-            val trimmed = line.trim()
-            if (trimmed.isEmpty()) continue
-            val chunkSize = trimmed.split(";")[0].trim().toIntOrNull(16) ?: break
-            if (chunkSize <= 0) break
-            val chars = CharArray(chunkSize)
-            var read = 0
-            while (read < chunkSize) {
-                val n = input.read(chars, read, chunkSize - read)
-                if (n < 0) break
-                read += n
+    private fun findHeaderDelimiter(bytes: ByteArray): Pair<Int, Int>? {
+        val cr = '\r'.code.toByte()
+        val lf = '\n'.code.toByte()
+        for (i in 0 until bytes.size - 1) {
+            // \r\r\n\r\r\n (6 bytes)
+            if (i + 5 < bytes.size && bytes[i] == cr && bytes[i+1] == cr && bytes[i+2] == lf && bytes[i+3] == cr && bytes[i+4] == cr && bytes[i+5] == lf) {
+                return Pair(i, 6)
             }
-            sb.append(chars, 0, read)
-            input.readLine() // consume trailing CRLF
+            // \r\n\r\n (4 bytes)
+            if (i + 3 < bytes.size && bytes[i] == cr && bytes[i+1] == lf && bytes[i+2] == cr && bytes[i+3] == lf) {
+                return Pair(i, 4)
+            }
+            // \n\n (2 bytes)
+            if (bytes[i] == lf && bytes[i+1] == lf) {
+                return Pair(i, 2)
+            }
         }
-        return sb.toString()
+        return null
+    }
+
+    private fun extractContentLength(headerText: String): Int? {
+        val match = Regex("""(?:Content-Length):\s*(\d+)""", RegexOption.IGNORE_CASE).find(headerText)
+        return match?.groupValues?.get(1)?.toIntOrNull()
     }
 
     private fun insecureLocalSslFactory(): SSLSocketFactory {
