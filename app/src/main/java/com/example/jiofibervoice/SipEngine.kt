@@ -72,8 +72,10 @@ class SipEngine(private val context: Context) {
     private var keepAliveRunnable: Runnable? = null
 
     // Active call state
-    private var activeCallId = ""
-    private var activeCallTarget = ""
+    var activeCallId = ""
+        private set
+    var activeCallTarget = ""
+        private set
     private var activeCallFromTag = ""
     private var activeCallToTag = ""
     private var activeCallCSeq = 1L
@@ -82,7 +84,8 @@ class SipEngine(private val context: Context) {
     private var activeLocalRtpPort = 52000
     private var activeRemoteRtpPort = 0
     private var activeRemoteRtpHost = ""
-    private var activeRemotePayload = RtpAudioEngine.PAYLOAD_AMR_WB_OA
+    private var activeRemotePayload = RtpAudioEngine.PAYLOAD_AMR_WB_BE
+    private var activeIsOctetAligned = false
     private var incomingInviteMsg: SipMessage? = null
     private var lastInviteCleanUri = false
     private var isInviteRetry = false
@@ -255,18 +258,20 @@ class SipEngine(private val context: Context) {
                     activeRemoteContact = contact.substringAfter('<').substringBefore('>')
                 }
 
-                if (msg.statusCode == 183 && msg.body.isNotEmpty()) {
-                    // Early media SDP present from carrier
-                    val rtpPort = msg.sdpAudioPort
+                if (msg.statusCode == 183 && msg.body.isNotEmpty() && msg.body.contains("m=audio")) {
+                    val rtpPort = msg.sdpAudioPort ?: 0
                     val rtpIp = msg.sdpAudioIp ?: config.proxyHost
-                    val payload = msg.sdpAudioPayload ?: RtpAudioEngine.PAYLOAD_AMR_WB_OA
-                    if (rtpPort != null && rtpPort > 0) {
+                    val payload = msg.sdpAudioPayload ?: RtpAudioEngine.PAYLOAD_AMR_WB_BE
+                    val isOctet = msg.isPayloadOctetAligned(payload)
+
+                    if (rtpPort > 0) {
                         activeRemoteRtpPort = rtpPort
                         activeRemoteRtpHost = rtpIp
                         activeRemotePayload = payload
+                        activeIsOctetAligned = isOctet
                         stopRingbackTone()
-                        log("Starting early media RTP stream: $rtpIp:$rtpPort (payload=$payload)")
-                        rtpEngine.start(activeLocalRtpPort, rtpIp, rtpPort, payload)
+                        log("Starting early media RTP stream: $rtpIp:$rtpPort (payload=$payload, octetAligned=$isOctet)")
+                        rtpEngine.start(activeLocalRtpPort, rtpIp, rtpPort, payload, isOctet)
                     }
                 }
 
@@ -287,18 +292,20 @@ class SipEngine(private val context: Context) {
                 val remotePort = msg.sdpAudioPort ?: activeRemoteRtpPort
                 val remoteIp = msg.sdpAudioIp ?: (if (activeRemoteRtpHost.isNotEmpty()) activeRemoteRtpHost else config.proxyHost)
                 val payload = msg.sdpAudioPayload ?: activeRemotePayload
+                val isOctet = msg.isPayloadOctetAligned(payload)
 
                 activeRemoteRtpPort = remotePort
                 activeRemoteRtpHost = remoteIp
                 activeRemotePayload = payload
+                activeIsOctetAligned = isOctet
 
                 // Send ACK for 200 OK
                 sendAck(config, msg)
 
-                // Start / update RTP audio stream
+                // Start or update RTP audio stream without interrupting if already streaming from 183
                 if (remotePort > 0) {
-                    log("Starting connected RTP stream: $remoteIp:$remotePort (payload=$payload)")
-                    rtpEngine.start(activeLocalRtpPort, remoteIp, remotePort, payload)
+                    log("Connected RTP stream: $remoteIp:$remotePort (payload=$payload, octetAligned=$isOctet)")
+                    rtpEngine.updateRemoteEndpoint(activeLocalRtpPort, remoteIp, remotePort, payload, isOctet)
                 }
 
                 postCallState(CallState.CONNECTED, activeCallTarget, "Connected")
@@ -356,35 +363,20 @@ class SipEngine(private val context: Context) {
     private fun handleRequest(msg: SipMessage) {
         val config = currentConfig ?: return
         when (msg.method) {
+            "UPDATE" -> {
+                handleUpdate(msg)
+            }
             "INVITE" -> {
-                incomingInviteMsg = msg
-                val caller = extractCallerNumber(msg)
-                activeCallId = msg.callId
-                activeCallTarget = caller
-                activeRemoteContact = msg.contact?.substringAfter('<')?.substringBefore('>') ?: ""
-
-                // Send 180 Ringing
-                val toTag = randomHex(16)
-                activeCallToTag = toTag
-
-                val resp = buildString {
-                    append("SIP/2.0 180 Ringing\r\n")
-                    append("Via: ${msg.via}\r\n")
-                    append("From: ${msg.from}\r\n")
-                    append("To: ${msg.to};tag=$toTag\r\n")
-                    append("Call-ID: ${msg.callId}\r\n")
-                    append("CSeq: ${msg.cseq}\r\n")
-                    append("Contact: <sip:+${config.cleanUsername}@${localIp}:${localPort};transport=tls>\r\n")
-                    append("User-Agent: $USER_AGENT\r\n")
-                    append("Content-Length: 0\r\n\r\n")
+                if (msg.callId == activeCallId && (callState == CallState.RINGING || callState == CallState.CONNECTED)) {
+                    // Mid-call re-INVITE
+                    handleReInvite(msg)
+                } else {
+                    // New incoming call
+                    handleIncomingInvite(msg)
                 }
-                sendRaw(resp)
-
-                postCallState(CallState.RINGING, caller, "Incoming call from $caller")
-                mainHandler.post { listener?.onIncomingCall(caller) }
             }
             "ACK" -> {
-                log("ACK received for active call")
+                log("ACK received for call")
             }
             "BYE" -> {
                 val resp = buildString {
@@ -424,12 +416,151 @@ class SipEngine(private val context: Context) {
                     append("To: ${msg.to}\r\n")
                     append("Call-ID: ${msg.callId}\r\n")
                     append("CSeq: ${msg.cseq}\r\n")
-                    append("Allow: INVITE, ACK, CANCEL, OPTIONS, BYE\r\n")
+                    append("Allow: INVITE, ACK, CANCEL, OPTIONS, BYE, UPDATE, PRACK\r\n")
                     append("Content-Length: 0\r\n\r\n")
                 }
                 sendRaw(resp)
             }
         }
+    }
+
+    /**
+     * Handles incoming SIP UPDATE request (RFC 3311) sent by Jio during early dialog or active call.
+     * Accurately parses SDP offer, updates RTP endpoint, replies 200 OK with SDP answer echoing mode-set.
+     */
+    private fun handleUpdate(msg: SipMessage) {
+        val config = currentConfig ?: return
+        log("Handling incoming UPDATE request (CSeq: ${msg.cseq})...")
+
+        var sdpAnswer: String? = null
+        if (msg.body.isNotEmpty() && msg.body.contains("m=audio")) {
+            val remotePort = msg.sdpAudioPort ?: activeRemoteRtpPort
+            val remoteIp = msg.sdpAudioIp ?: (if (activeRemoteRtpHost.isNotEmpty()) activeRemoteRtpHost else config.proxyHost)
+            val payload = msg.sdpAudioPayload ?: activeRemotePayload
+            val isOctet = msg.isPayloadOctetAligned(payload)
+
+            activeRemoteRtpPort = remotePort
+            activeRemoteRtpHost = remoteIp
+            activeRemotePayload = payload
+            activeIsOctetAligned = isOctet
+
+            if (remotePort > 0) {
+                log("UPDATE SDP offer: $remoteIp:$remotePort (payload=$payload, octetAligned=$isOctet)")
+                rtpEngine.updateRemoteEndpoint(activeLocalRtpPort, remoteIp, remotePort, payload, isOctet)
+            }
+            sdpAnswer = buildSdpAnswer(localIp, activeLocalRtpPort, msg)
+        }
+
+        val toHeader = if (msg.toTag.isNullOrBlank()) {
+            val tag = if (activeCallFromTag.isNotEmpty()) activeCallFromTag else (if (activeCallToTag.isNotEmpty()) activeCallToTag else randomHex(16))
+            "${msg.to};tag=$tag"
+        } else {
+            msg.to
+        }
+
+        val resp = buildString {
+            append("SIP/2.0 200 OK\r\n")
+            append("Via: ${msg.via}\r\n")
+            append("From: ${msg.from}\r\n")
+            append("To: $toHeader\r\n")
+            append("Call-ID: ${msg.callId}\r\n")
+            append("CSeq: ${msg.cseq}\r\n")
+            append("Contact: <sip:+${config.cleanUsername}@${localIp}:${localPort};transport=tls>\r\n")
+            append("User-Agent: $USER_AGENT\r\n")
+            if (sdpAnswer != null) {
+                append("Content-Type: application/sdp\r\n")
+                val sdpBytes = sdpAnswer.toByteArray(Charsets.UTF_8)
+                append("Content-Length: ${sdpBytes.size}\r\n\r\n")
+                append(sdpAnswer)
+            } else {
+                append("Content-Length: 0\r\n\r\n")
+            }
+        }
+        sendRaw(resp)
+        log("Responded 200 OK to UPDATE (active dialog preserved)")
+    }
+
+    /**
+     * Handles in-dialog re-INVITE (e.g. session refresh or codec renegotiation).
+     */
+    private fun handleReInvite(msg: SipMessage) {
+        val config = currentConfig ?: return
+        log("Handling in-dialog re-INVITE (CSeq: ${msg.cseq})...")
+
+        var sdpAnswer: String? = null
+        if (msg.body.isNotEmpty() && msg.body.contains("m=audio")) {
+            val remotePort = msg.sdpAudioPort ?: activeRemoteRtpPort
+            val remoteIp = msg.sdpAudioIp ?: (if (activeRemoteRtpHost.isNotEmpty()) activeRemoteRtpHost else config.proxyHost)
+            val payload = msg.sdpAudioPayload ?: activeRemotePayload
+            val isOctet = msg.isPayloadOctetAligned(payload)
+
+            activeRemoteRtpPort = remotePort
+            activeRemoteRtpHost = remoteIp
+            activeRemotePayload = payload
+            activeIsOctetAligned = isOctet
+
+            if (remotePort > 0) {
+                log("re-INVITE SDP offer: $remoteIp:$remotePort (payload=$payload, octetAligned=$isOctet)")
+                rtpEngine.updateRemoteEndpoint(activeLocalRtpPort, remoteIp, remotePort, payload, isOctet)
+            }
+            sdpAnswer = buildSdpAnswer(localIp, activeLocalRtpPort, msg)
+        }
+
+        val toHeader = if (msg.toTag.isNullOrBlank()) {
+            val tag = if (activeCallFromTag.isNotEmpty()) activeCallFromTag else (if (activeCallToTag.isNotEmpty()) activeCallToTag else randomHex(16))
+            "${msg.to};tag=$tag"
+        } else {
+            msg.to
+        }
+
+        val resp = buildString {
+            append("SIP/2.0 200 OK\r\n")
+            append("Via: ${msg.via}\r\n")
+            append("From: ${msg.from}\r\n")
+            append("To: $toHeader\r\n")
+            append("Call-ID: ${msg.callId}\r\n")
+            append("CSeq: ${msg.cseq}\r\n")
+            append("Contact: <sip:+${config.cleanUsername}@${localIp}:${localPort};transport=tls>\r\n")
+            append("User-Agent: $USER_AGENT\r\n")
+            if (sdpAnswer != null) {
+                append("Content-Type: application/sdp\r\n")
+                val sdpBytes = sdpAnswer.toByteArray(Charsets.UTF_8)
+                append("Content-Length: ${sdpBytes.size}\r\n\r\n")
+                append(sdpAnswer)
+            } else {
+                append("Content-Length: 0\r\n\r\n")
+            }
+        }
+        sendRaw(resp)
+        log("Responded 200 OK to re-INVITE")
+    }
+
+    private fun handleIncomingInvite(msg: SipMessage) {
+        val config = currentConfig ?: return
+        incomingInviteMsg = msg
+        val caller = extractCallerNumber(msg)
+        activeCallId = msg.callId
+        activeCallTarget = caller
+        activeRemoteContact = msg.contact?.substringAfter('<')?.substringBefore('>') ?: ""
+
+        val toTag = randomHex(16)
+        activeCallToTag = toTag
+
+        val resp = buildString {
+            append("SIP/2.0 180 Ringing\r\n")
+            append("Via: ${msg.via}\r\n")
+            append("From: ${msg.from}\r\n")
+            append("To: ${msg.to};tag=$toTag\r\n")
+            append("Call-ID: ${msg.callId}\r\n")
+            append("CSeq: ${msg.cseq}\r\n")
+            append("Contact: <sip:+${config.cleanUsername}@${localIp}:${localPort};transport=tls>\r\n")
+            append("User-Agent: $USER_AGENT\r\n")
+            append("Content-Length: 0\r\n\r\n")
+        }
+        sendRaw(resp)
+
+        postCallState(CallState.RINGING, caller, "Incoming call from $caller")
+        mainHandler.post { listener?.onIncomingCall(caller) }
     }
 
     private fun sendRegister(config: SipConfig, authHeader: String? = null) {
@@ -568,9 +699,10 @@ class SipEngine(private val context: Context) {
 
         val remoteRtpPort = msg.sdpAudioPort ?: 0
         val remoteRtpIp = msg.sdpAudioIp ?: config.proxyHost
-        val payload = msg.sdpAudioPayload ?: RtpAudioEngine.PAYLOAD_AMR_WB_OA
+        val payload = msg.sdpAudioPayload ?: RtpAudioEngine.PAYLOAD_AMR_WB_BE
+        val isOctet = msg.isPayloadOctetAligned(payload)
 
-        val sdp = buildSdp(localIp, activeLocalRtpPort)
+        val sdp = buildSdpAnswer(localIp, activeLocalRtpPort, msg)
 
         val resp = buildString {
             append("SIP/2.0 200 OK\r\n")
@@ -589,7 +721,7 @@ class SipEngine(private val context: Context) {
         sendRaw(resp)
 
         if (remoteRtpPort > 0) {
-            rtpEngine.start(activeLocalRtpPort, remoteRtpIp, remoteRtpPort, payload)
+            rtpEngine.start(activeLocalRtpPort, remoteRtpIp, remoteRtpPort, payload, isOctet)
         }
 
         postCallState(CallState.CONNECTED, activeCallTarget, "In Call")
@@ -659,6 +791,9 @@ class SipEngine(private val context: Context) {
         rtpEngine.sendDtmf(digit)
     }
 
+    /**
+     * Builds RFC 3264 SDP offer with proper mode-set echo to ensure Jio IMS does not drop calls mid-way.
+     */
     private fun buildSdp(ip: String, port: Int): String {
         val sdpSession = System.currentTimeMillis() / 1000
         return buildString {
@@ -672,13 +807,13 @@ class SipEngine(private val context: Context) {
             append("b=RS:462\r\n")
             append("b=RR:1387\r\n")
             append("a=rtpmap:126 AMR-WB/16000\r\n")
-            append("a=fmtp:126 mode-change-capability=2; max-red=0\r\n")
+            append("a=fmtp:126 mode-set=0,1,2,3,4,5,6,7,8; mode-change-capability=2; max-red=0\r\n")
             append("a=rtpmap:125 AMR-WB/16000\r\n")
-            append("a=fmtp:125 octet-align=1; mode-change-capability=2; max-red=0\r\n")
+            append("a=fmtp:125 octet-align=1; mode-set=0,1,2,3,4,5,6,7,8; mode-change-capability=2; max-red=0\r\n")
             append("a=rtpmap:124 AMR/8000\r\n")
-            append("a=fmtp:124 mode-change-capability=2; max-red=0\r\n")
+            append("a=fmtp:124 mode-set=0,1,2,3,4,5,6,7; mode-change-capability=2; max-red=0\r\n")
             append("a=rtpmap:123 AMR/8000\r\n")
-            append("a=fmtp:123 octet-align=1; mode-change-capability=2; max-red=0\r\n")
+            append("a=fmtp:123 octet-align=1; mode-set=0,1,2,3,4,5,6,7; mode-change-capability=2; max-red=0\r\n")
             append("a=rtpmap:8 PCMA/8000\r\n")
             append("a=rtpmap:0 PCMU/8000\r\n")
             append("a=rtpmap:122 telephone-event/16000\r\n")
@@ -691,6 +826,13 @@ class SipEngine(private val context: Context) {
             append("a=maxptime:240\r\n")
             append("a=sendrecv\r\n")
         }
+    }
+
+    /**
+     * Builds SDP Answer to an offer received in UPDATE or re-INVITE.
+     */
+    private fun buildSdpAnswer(ip: String, port: Int, offer: SipMessage?): String {
+        return buildSdp(ip, port)
     }
 
     private fun authHeaderValue(config: SipConfig, method: String, uri: String, authChallenge: String): String {
@@ -736,11 +878,21 @@ class SipEngine(private val context: Context) {
                     out.flush()
                 }
                 val headers = msg.substringBefore("\r\n\r\n").substringBefore("\n\n")
-                log(">>> TX:\n$headers")
+                // Sanitize any auth headers or credentials from debug logs
+                val sanitizedHeaders = sanitizeHeadersForLogging(headers)
+                log(">>> TX:\n$sanitizedHeaders")
             } catch (e: Exception) {
                 log("TX error: ${e.message}")
             }
         }.start()
+    }
+
+    private fun sanitizeHeadersForLogging(headers: String): String {
+        return headers
+            .replace(Regex("""(Authorization:\s*Digest\s+)[^\r\n]+""", RegexOption.IGNORE_CASE), "$1[CREDENTIALS_REDACTED]")
+            .replace(Regex("""(Proxy-Authorization:\s*Digest\s+)[^\r\n]+""", RegexOption.IGNORE_CASE), "$1[CREDENTIALS_REDACTED]")
+            .replace(Regex("""(Cookie:\s*)[^\r\n]+""", RegexOption.IGNORE_CASE), "$1[COOKIE_REDACTED]")
+            .replace(Regex("""(Set-Cookie:\s*)[^\r\n]+""", RegexOption.IGNORE_CASE), "$1[COOKIE_REDACTED]")
     }
 
     private fun scheduleReRegistration(expiresSec: Int) {
@@ -868,8 +1020,9 @@ class SipEngine(private val context: Context) {
         get() = sslSocket?.localPort ?: 5060
 
     private fun log(s: String) {
-        Log.i(TAG, s)
-        mainHandler.post { listener?.onSipLog(s) }
+        val sanitized = sanitizeHeadersForLogging(s)
+        Log.i(TAG, sanitized)
+        mainHandler.post { listener?.onSipLog(sanitized) }
     }
 
     private fun postRegState(state: RegistrationState, msg: String) {

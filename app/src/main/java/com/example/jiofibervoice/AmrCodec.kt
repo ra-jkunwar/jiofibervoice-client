@@ -7,14 +7,96 @@ import android.util.Log
 /**
  * Platform AMR-WB (16 kHz) and AMR-NB (8 kHz) encoder & decoder
  * using Android MediaCodec for VoLTE/VoNR IMS VoIP calls.
- * Formats frames according to RFC 4867 (RTP payload format for AMR/AMR-WB).
+ *
+ * Implements RFC 4867 (RTP payload format for AMR/AMR-WB):
+ * - Bandwidth-Efficient mode (Section 4.4.2) for payload 126 (WB) and 124 (NB)
+ * - Octet-Aligned mode (Section 4.4.1) for payload 125 (WB) and 123 (NB)
  */
-class AmrCodec(val isWideband: Boolean) {
+class AmrCodec(val isWideband: Boolean, var isOctetAligned: Boolean = false) {
+
     companion object {
         private const val TAG = "AmrCodec"
         const val MIME_AMR_WB = "audio/amr-wb"
         const val MIME_AMR_NB = "audio/3gpp"
         const val CMR_NO_REQ: Byte = 0xF0.toByte()
+
+        // RFC 4867 Table 2: AMR-WB speech bits per mode (FT 0..9)
+        val WB_SPEECH_BITS = intArrayOf(132, 177, 253, 285, 317, 365, 397, 461, 477, 40)
+        val WB_MODE_NAMES = arrayOf(
+            "6.60 kbps", "8.85 kbps", "12.65 kbps", "14.25 kbps",
+            "15.85 kbps", "18.25 kbps", "19.85 kbps", "23.05 kbps",
+            "23.85 kbps", "SID (Comfort Noise)"
+        )
+
+        // RFC 4867 Table 1: AMR-NB speech bits per mode (FT 0..8)
+        val NB_SPEECH_BITS = intArrayOf(95, 103, 118, 134, 148, 159, 204, 244, 39)
+        val NB_MODE_NAMES = arrayOf(
+            "4.75 kbps", "5.15 kbps", "5.90 kbps", "6.70 kbps",
+            "7.40 kbps", "7.95 kbps", "10.2 kbps", "12.2 kbps",
+            "SID (Comfort Noise)"
+        )
+
+        /**
+         * Packs a MediaCodec AMR storage-format frame into RFC 4867 Section 4.4.2 Bandwidth-Efficient format.
+         */
+        fun packBandwidthEfficient(storageFrame: ByteArray, isWideband: Boolean, cmr: Int = 0x0F): ByteArray {
+            if (storageFrame.isEmpty()) return ByteArray(0)
+            val h0 = storageFrame[0].toInt() and 0xFF
+            val ft = (h0 ushr 3) and 0x0F
+            val q = (h0 ushr 2) and 0x01
+            val speech = storageFrame.copyOfRange(1, storageFrame.size)
+
+            val bitsTable = if (isWideband) WB_SPEECH_BITS else NB_SPEECH_BITS
+            val speechBits = if (ft < bitsTable.size) bitsTable[ft] else speech.size * 8
+            val totalBits = 10 + speechBits
+            val beLen = (totalBits + 7) / 8
+
+            val out = ByteArray(beLen)
+            out[0] = (((cmr and 0x0F) shl 4) or ((ft ushr 1) and 0x07)).toByte()
+            val s0 = if (speech.isNotEmpty()) speech[0].toInt() and 0xFF else 0
+            out[1] = (((ft and 0x01) shl 7) or ((q and 0x01) shl 6) or ((s0 ushr 2) and 0x3F)).toByte()
+
+            for (i in speech.indices) {
+                val prev = speech[i].toInt() and 0xFF
+                val next = if (i + 1 < speech.size) speech[i + 1].toInt() and 0xFF else 0
+                if (2 + i < beLen) {
+                    out[2 + i] = (((prev and 0x03) shl 6) or ((next ushr 2) and 0x3F)).toByte()
+                }
+            }
+            return out
+        }
+
+        /**
+         * Unpacks an RFC 4867 Section 4.4.2 Bandwidth-Efficient payload into a MediaCodec AMR storage-format frame.
+         */
+        fun unpackBandwidthEfficient(
+            bePayload: ByteArray,
+            offset: Int,
+            length: Int,
+            isWideband: Boolean
+        ): ByteArray {
+            if (length < 2) return ByteArray(0)
+            val b0 = bePayload[offset].toInt() and 0xFF
+            val b1 = bePayload[offset + 1].toInt() and 0xFF
+            val ft = ((b0 and 0x07) shl 1) or ((b1 ushr 7) and 0x01)
+            val q = (b1 ushr 6) and 0x01
+
+            val bitsTable = if (isWideband) WB_SPEECH_BITS else NB_SPEECH_BITS
+            val speechBits = if (ft < bitsTable.size) bitsTable[ft] else (length * 8 - 10)
+            val speechBytes = (speechBits + 7) / 8
+
+            val storage = ByteArray(1 + speechBytes)
+            storage[0] = (((ft and 0x0F) shl 3) or ((q and 0x01) shl 2)).toByte()
+
+            for (i in 0 until speechBytes) {
+                val currIdx = offset + 1 + i
+                val nextIdx = offset + 2 + i
+                val curr = if (currIdx < offset + length) bePayload[currIdx].toInt() and 0xFF else 0
+                val next = if (nextIdx < offset + length) bePayload[nextIdx].toInt() and 0xFF else 0
+                storage[1 + i] = (((curr and 0x3F) shl 2) or ((next ushr 6) and 0x03)).toByte()
+            }
+            return storage
+        }
     }
 
     val sampleRate = if (isWideband) 16000 else 8000
@@ -28,6 +110,13 @@ class AmrCodec(val isWideband: Boolean) {
     var isDecoderInitialized = false
         private set
 
+    var encoderErrorCount: Long = 0L
+        private set
+    var decoderErrorCount: Long = 0L
+        private set
+    var lastDecodedMode: String = "Idle"
+        private set
+
     fun init() {
         try {
             val encFormat = MediaFormat.createAudioFormat(mime, sampleRate, 1)
@@ -39,7 +128,7 @@ class AmrCodec(val isWideband: Boolean) {
                 start()
             }
             isEncoderInitialized = true
-            Log.i(TAG, "Initialized AMR encoder: mime=$mime rate=$sampleRate")
+            Log.i(TAG, "Initialized AMR encoder: mime=$mime rate=$sampleRate octetAligned=$isOctetAligned")
         } catch (e: Exception) {
             Log.w(TAG, "AMR encoder not supported/failed ($mime): ${e.message}")
         }
@@ -53,15 +142,16 @@ class AmrCodec(val isWideband: Boolean) {
                 start()
             }
             isDecoderInitialized = true
-            Log.i(TAG, "Initialized AMR decoder: mime=$mime rate=$sampleRate")
+            Log.i(TAG, "Initialized AMR decoder: mime=$mime rate=$sampleRate octetAligned=$isOctetAligned")
         } catch (e: Exception) {
             Log.w(TAG, "AMR decoder not supported/failed ($mime): ${e.message}")
         }
     }
 
     /**
-     * Encodes 1 frame of linear PCM shorts into RFC 4867 octet-aligned AMR payload.
-     * Returns CMR (0xF0) + AMR frame bytes, or null if encoding fails.
+     * Encodes 1 frame of linear PCM shorts into RFC 4867 AMR payload.
+     * If isOctetAligned is true: returns CMR (0xF0) + AMR frame bytes.
+     * If isOctetAligned is false: returns RFC 4867 Bandwidth-Efficient packed bytes.
      */
     fun encodeFrame(pcm: ShortArray, offset: Int = 0, length: Int = samplesPerFrame): ByteArray? {
         val enc = encoder ?: return null
@@ -90,13 +180,19 @@ class AmrCodec(val isWideband: Boolean) {
                 outputBuffer.get(frameData)
                 enc.releaseOutputBuffer(outputIndex, false)
 
-                // RFC 4867 octet-aligned payload: CMR byte (0xF0) + AMR frame
-                val rtpPayload = ByteArray(1 + frameData.size)
-                rtpPayload[0] = CMR_NO_REQ
-                System.arraycopy(frameData, 0, rtpPayload, 1, frameData.size)
-                return rtpPayload
+                return if (isOctetAligned) {
+                    // RFC 4867 octet-aligned payload: CMR byte (0xF0) + AMR frame
+                    val rtpPayload = ByteArray(1 + frameData.size)
+                    rtpPayload[0] = CMR_NO_REQ
+                    System.arraycopy(frameData, 0, rtpPayload, 1, frameData.size)
+                    rtpPayload
+                } else {
+                    // RFC 4867 bandwidth-efficient payload
+                    packBandwidthEfficient(frameData, isWideband, cmr = 0x0F)
+                }
             }
         } catch (e: Exception) {
+            encoderErrorCount++
             Log.w(TAG, "encodeFrame error: ${e.message}")
         }
         return null
@@ -104,7 +200,7 @@ class AmrCodec(val isWideband: Boolean) {
 
     /**
      * Decodes an RFC 4867 AMR RTP payload into linear PCM shorts.
-     * Handles octet-aligned payloads (CMR prefix).
+     * Handles both Octet-Aligned and Bandwidth-Efficient payloads based on isOctetAligned.
      * Returns number of samples decoded into outPcm.
      */
     fun decodeFrame(amrPayload: ByteArray, offset: Int, length: Int, outPcm: ShortArray, outOffset: Int = 0): Int {
@@ -112,17 +208,36 @@ class AmrCodec(val isWideband: Boolean) {
         if (!isDecoderInitialized || length <= 0) return 0
 
         try {
-            // Strip CMR byte if present
-            val hasCmr = (amrPayload[offset].toInt() and 0x0F) == 0 && length > 1
-            val dataOffset = if (hasCmr) offset + 1 else offset
-            val dataLen = if (hasCmr) length - 1 else length
+            val storageFrame: ByteArray = if (isOctetAligned) {
+                // In Octet-Aligned mode:
+                // If first byte is CMR (lower 4 bits 0000), strip it:
+                val hasCmr = (amrPayload[offset].toInt() and 0x0F) == 0 && length > 1
+                val dataOffset = if (hasCmr) offset + 1 else offset
+                val dataLen = if (hasCmr) length - 1 else length
+                amrPayload.copyOfRange(dataOffset, dataOffset + dataLen)
+            } else {
+                // In Bandwidth-Efficient mode: unpack to storage frame
+                unpackBandwidthEfficient(amrPayload, offset, length, isWideband)
+            }
+
+            if (storageFrame.isEmpty()) return 0
+
+            // Update mode string from header
+            val h0 = storageFrame[0].toInt() and 0xFF
+            val ft = (h0 ushr 3) and 0x0F
+            val modeTable = if (isWideband) WB_MODE_NAMES else NB_MODE_NAMES
+            lastDecodedMode = if (ft < modeTable.size) {
+                "${if (isWideband) "WB" else "NB"} ${modeTable[ft]} (FT $ft)"
+            } else {
+                "FT $ft"
+            }
 
             val inputIndex = dec.dequeueInputBuffer(2000L)
             if (inputIndex >= 0) {
                 val inputBuffer = dec.getInputBuffer(inputIndex) ?: return 0
                 inputBuffer.clear()
-                inputBuffer.put(amrPayload, dataOffset, dataLen)
-                dec.queueInputBuffer(inputIndex, 0, dataLen, 0, 0)
+                inputBuffer.put(storageFrame)
+                dec.queueInputBuffer(inputIndex, 0, storageFrame.size, 0, 0)
             }
 
             val bufferInfo = MediaCodec.BufferInfo()
@@ -140,6 +255,7 @@ class AmrCodec(val isWideband: Boolean) {
                 return samplesDecoded
             }
         } catch (e: Exception) {
+            decoderErrorCount++
             Log.w(TAG, "decodeFrame error: ${e.message}")
         }
         return 0

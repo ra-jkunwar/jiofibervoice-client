@@ -103,6 +103,31 @@ data class SipMessage(
             return firstPayload?.toIntOrNull()
         }
 
+    fun isPayloadOctetAligned(payload: Int): Boolean {
+        val match = Regex("""a=fmtp:$payload\s+([^\r\n]+)""", RegexOption.IGNORE_CASE).find(body)
+        val fmtp = match?.groupValues?.get(1) ?: ""
+        if (fmtp.contains("octet-align=1", ignoreCase = true)) return true
+        if (fmtp.contains("octet-align=0", ignoreCase = true)) return false
+        // RFC 4867 default: octet-align=0 if omitted.
+        // For JioFiber: 125 (AMR-WB) and 123 (AMR-NB) are octet-aligned; 126 and 124 are bandwidth-efficient.
+        return payload == 125 || payload == 123
+    }
+
+    fun getCodecName(payload: Int): String {
+        val match = Regex("""a=rtpmap:$payload\s+([^\r\n/]+)""", RegexOption.IGNORE_CASE).find(body)
+        val raw = match?.groupValues?.get(1)?.trim()?.uppercase(Locale.ROOT)
+        if (raw != null) return raw
+        return when (payload) {
+            126 -> "AMR-WB (BE)"
+            125 -> "AMR-WB (OA)"
+            124 -> "AMR (BE)"
+            123 -> "AMR (OA)"
+            8 -> "PCMA"
+            0 -> "PCMU"
+            else -> "Payload $payload"
+        }
+    }
+
     val rseq: Long?
         get() = header("RSeq")?.trim()?.toLongOrNull()
 
@@ -113,7 +138,6 @@ data class SipMessage(
         return buildString {
             append(startLine).append("\r\n")
             headers.forEach { (name, value) ->
-                // Capitalize standard header names nicely
                 val formattedName = formatHeaderName(name)
                 append("$formattedName: $value\r\n")
             }
@@ -139,7 +163,6 @@ data class SipMessage(
             for (i in 1 until lines.size) {
                 val line = lines[i]
                 if (line.startsWith(" ") || line.startsWith("\t")) {
-                    // Header continuation
                     currentHeader?.let { h ->
                         headers[h] = (headers[h] ?: "") + " " + line.trim()
                     }
