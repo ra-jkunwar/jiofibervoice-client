@@ -865,17 +865,18 @@ class MainActivity : Activity() {
             val diag = callController.rtpDiagnostics.value
             val providerName = callController.activeProvider.displayName
             val dur = callController.callDurationSec.value
+            val align = if (diag.isOctetAligned) "Octet-Aligned" else "Bandwidth-Efficient"
             AlertDialog.Builder(this)
                 .setTitle("Call Information")
                 .setMessage("Provider: $providerName\n" +
                         "Remote: ${callController.activeRemoteNumber.value}\n" +
                         "Duration: ${dur / 60}m ${dur % 60}s\n" +
-                        "Codec: ${diag.codecName}\n" +
-                        "Security: TLS 1.3\n" +
-                        "Local Port: ${diag.localPort}\n" +
-                        "Remote Endpoint: ${diag.remoteAddress}:${diag.remotePort}\n" +
-                        "RX Packets: ${diag.rxPackets} (Loss: ${diag.packetLossPercent}%)\n" +
-                        "TX Packets: ${diag.txPackets}")
+                        "Codec: ${diag.currentCodec} (${diag.currentAmrMode}, $align)\n" +
+                        "Local Endpoint: ${diag.currentLocalRtpEndpoint}\n" +
+                        "Remote Endpoint: ${diag.currentRemoteRtpEndpoint}\n" +
+                        "TX Packets: ${diag.txPackets} | RX Packets: ${diag.rxPackets}\n" +
+                        "Packet Loss: ${diag.packetLoss} | Sequence Gaps: ${diag.sequenceGaps}\n" +
+                        "Jitter: ${String.format(Locale.ROOT, "%.2f", diag.jitterMs)} ms")
                 .setPositiveButton("OK", null)
                 .show()
         }

@@ -18,21 +18,21 @@ import java.util.concurrent.atomic.AtomicLong
  * Diagnostics snapshot for live RTP telemetry.
  */
 data class RtpDiagnostics(
-    val txPackets: Long,
-    val rxPackets: Long,
-    val txBytes: Long,
-    val rxBytes: Long,
-    val packetLoss: Long,
-    val sequenceGaps: Long,
-    val jitterMs: Double,
-    val decoderErrors: Long,
-    val encoderErrors: Long,
-    val currentRemoteRtpEndpoint: String,
-    val currentLocalRtpEndpoint: String,
-    val currentCodec: String,
-    val currentAmrMode: String,
-    val isOctetAligned: Boolean,
-    val sampleRate: Int
+    val txPackets: Long = 0L,
+    val rxPackets: Long = 0L,
+    val txBytes: Long = 0L,
+    val rxBytes: Long = 0L,
+    val packetLoss: Long = 0L,
+    val sequenceGaps: Long = 0L,
+    val jitterMs: Double = 0.0,
+    val decoderErrors: Long = 0L,
+    val encoderErrors: Long = 0L,
+    val currentRemoteRtpEndpoint: String = "none",
+    val currentLocalRtpEndpoint: String = "none",
+    val currentCodec: String = "None",
+    val currentAmrMode: String = "None",
+    val isOctetAligned: Boolean = false,
+    val sampleRate: Int = 0
 )
 
 /**
