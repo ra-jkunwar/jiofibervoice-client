@@ -7,7 +7,8 @@ import android.provider.ContactsContract
 data class ContactItem(
     val id: String,
     val name: String,
-    val number: String
+    val number: String,
+    val photoUri: String? = null
 )
 
 /**
@@ -32,7 +33,8 @@ class ContactsManager(private val context: Context) {
         val projection = arrayOf(
             ContactsContract.CommonDataKinds.Phone.CONTACT_ID,
             ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
-            ContactsContract.CommonDataKinds.Phone.NUMBER
+            ContactsContract.CommonDataKinds.Phone.NUMBER,
+            ContactsContract.CommonDataKinds.Phone.PHOTO_THUMBNAIL_URI
         )
 
         val selection = if (query.isNotBlank()) {
@@ -51,16 +53,18 @@ class ContactsManager(private val context: Context) {
                 val idIdx = it.getColumnIndex(ContactsContract.CommonDataKinds.Phone.CONTACT_ID)
                 val nameIdx = it.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
                 val numIdx = it.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+                val photoIdx = it.getColumnIndex(ContactsContract.CommonDataKinds.Phone.PHOTO_THUMBNAIL_URI)
 
                 val seenNumbers = HashSet<String>()
                 while (it.moveToNext()) {
                     val id = if (idIdx >= 0) it.getString(idIdx) ?: "" else ""
                     val name = if (nameIdx >= 0) it.getString(nameIdx) ?: "Unknown" else "Unknown"
                     val number = if (numIdx >= 0) it.getString(numIdx) ?: "" else ""
+                    val photoUri = if (photoIdx >= 0) it.getString(photoIdx) else null
                     val cleanNum = number.replace(Regex("""[^\d+]"""), "")
 
                     if (cleanNum.isNotEmpty() && seenNumbers.add(cleanNum)) {
-                        contactsList.add(ContactItem(id, name, number))
+                        contactsList.add(ContactItem(id, name, number, photoUri))
                     }
                 }
             }

@@ -4,19 +4,35 @@
     android:layout_height="wrap_content"
     android:orientation="horizontal"
     android:gravity="center_vertical"
-    android:paddingStart="16dp"
-    android:paddingEnd="16dp"
+    android:paddingStart="20dp"
+    android:paddingEnd="20dp"
     android:paddingTop="12dp"
     android:paddingBottom="12dp"
     android:background="?android:attr/selectableItemBackground">
 
-    <ImageView
-        android:id="@+id/recentTypeIcon"
-        android:layout_width="20dp"
-        android:layout_height="20dp"
-        android:src="@drawable/ic_call_outgoing"
-        android:contentDescription="Call Type"
-        android:layout_marginEnd="16dp" />
+    <FrameLayout
+        android:layout_width="44dp"
+        android:layout_height="44dp"
+        android:layout_marginEnd="16dp">
+
+        <ImageView
+            android:id="@+id/recentAvatarImage"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:scaleType="centerCrop"
+            android:visibility="gone"
+            android:contentDescription="Contact avatar" />
+
+        <TextView
+            android:id="@+id/recentAvatarText"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:gravity="center"
+            android:text="AB"
+            android:textColor="@color/white"
+            android:textSize="16sp"
+            android:textStyle="bold" />
+    </FrameLayout>
 
     <LinearLayout
         android:layout_width="0dp"
@@ -30,25 +46,45 @@
             android:layout_height="wrap_content"
             android:text="07974167979"
             android:textColor="@color/text_primary"
-            android:textSize="15sp"
-            android:textStyle="bold" />
+            android:textSize="16sp"
+            android:textStyle="bold"
+            android:singleLine="true"
+            android:ellipsize="end" />
 
-        <TextView
-            android:id="@+id/recentSubtitleText"
+        <LinearLayout
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="Outgoing • 00:42 • Today 15:30"
-            android:textColor="@color/text_secondary"
-            android:textSize="12sp"
-            android:layout_marginTop="2dp" />
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:layout_marginTop="2dp">
+
+            <ImageView
+                android:id="@+id/recentTypeIcon"
+                android:layout_width="14dp"
+                android:layout_height="14dp"
+                android:src="@drawable/ic_call_outgoing"
+                android:contentDescription="Call Type"
+                android:layout_marginEnd="6dp" />
+
+            <TextView
+                android:id="@+id/recentSubtitleText"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Outgoing • 00:42 • 15:30"
+                android:textColor="@color/text_secondary"
+                android:textSize="13sp"
+                android:singleLine="true"
+                android:ellipsize="end" />
+        </LinearLayout>
     </LinearLayout>
 
     <ImageView
         android:id="@+id/recentCallBtn"
         android:layout_width="40dp"
         android:layout_height="40dp"
-        android:padding="8dp"
+        android:padding="10dp"
         android:src="@drawable/ic_phone_call"
+        android:tint="@color/call_green"
         android:contentDescription="Call"
         android:background="@drawable/bg_action_pill" />
 </LinearLayout>

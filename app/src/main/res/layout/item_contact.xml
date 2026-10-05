@@ -4,23 +4,35 @@
     android:layout_height="wrap_content"
     android:orientation="horizontal"
     android:gravity="center_vertical"
-    android:paddingStart="16dp"
-    android:paddingEnd="16dp"
+    android:paddingStart="20dp"
+    android:paddingEnd="20dp"
     android:paddingTop="12dp"
     android:paddingBottom="12dp"
     android:background="?android:attr/selectableItemBackground">
 
-    <TextView
-        android:id="@+id/contactAvatarText"
-        android:layout_width="40dp"
-        android:layout_height="40dp"
-        android:background="@drawable/bg_dial_key"
-        android:gravity="center"
-        android:text="A"
-        android:textColor="@color/charcoal_dark"
-        android:textSize="16sp"
-        android:textStyle="bold"
-        android:layout_marginEnd="16dp" />
+    <FrameLayout
+        android:layout_width="44dp"
+        android:layout_height="44dp"
+        android:layout_marginEnd="16dp">
+
+        <ImageView
+            android:id="@+id/contactAvatarImage"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:scaleType="centerCrop"
+            android:visibility="gone"
+            android:contentDescription="Contact photo" />
+
+        <TextView
+            android:id="@+id/contactAvatarText"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:gravity="center"
+            android:text="AB"
+            android:textColor="@color/white"
+            android:textSize="16sp"
+            android:textStyle="bold" />
+    </FrameLayout>
 
     <LinearLayout
         android:layout_width="0dp"
@@ -32,10 +44,12 @@
             android:id="@+id/contactNameText"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="Alice"
+            android:text="Contact Name"
             android:textColor="@color/text_primary"
-            android:textSize="15sp"
-            android:textStyle="bold" />
+            android:textSize="16sp"
+            android:textStyle="bold"
+            android:singleLine="true"
+            android:ellipsize="end" />
 
         <TextView
             android:id="@+id/contactNumberText"
@@ -43,16 +57,19 @@
             android:layout_height="wrap_content"
             android:text="+91 98765 43210"
             android:textColor="@color/text_secondary"
-            android:textSize="12sp"
-            android:layout_marginTop="2dp" />
+            android:textSize="13sp"
+            android:layout_marginTop="2dp"
+            android:singleLine="true"
+            android:ellipsize="end" />
     </LinearLayout>
 
     <ImageView
         android:id="@+id/contactCallBtn"
         android:layout_width="40dp"
         android:layout_height="40dp"
-        android:padding="8dp"
+        android:padding="10dp"
         android:src="@drawable/ic_phone_call"
+        android:tint="@color/call_green"
         android:contentDescription="Call Contact"
         android:background="@drawable/bg_action_pill" />
 </LinearLayout>

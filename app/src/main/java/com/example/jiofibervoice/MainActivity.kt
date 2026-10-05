@@ -1,8 +1,6 @@
 package com.example.jiofibervoice
 
 import android.Manifest
-import android.app.Activity
-import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ComponentName
@@ -11,6 +9,7 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -32,6 +31,8 @@ import android.widget.ListView
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.text.SimpleDateFormat
@@ -39,15 +40,20 @@ import java.util.Collections
 import java.util.Date
 import java.util.Locale
 
-class MainActivity : Activity() {
+class MainActivity : AppCompatActivity() {
 
-    // Top Navigation & Badges
+    // Top Navigation & Status Indicator
+    private lateinit var viewStatusDot: View
     private lateinit var topStatusBadge: TextView
     private lateinit var bottomNavBar: View
     private lateinit var navDialerBtn: View
     private lateinit var navRecentsBtn: View
     private lateinit var navContactsBtn: View
     private lateinit var navSettingsBtn: View
+    private lateinit var pillNavDialer: View
+    private lateinit var pillNavRecents: View
+    private lateinit var pillNavContacts: View
+    private lateinit var pillNavSettings: View
     private lateinit var navDialerIcon: ImageView
     private lateinit var navRecentsIcon: ImageView
     private lateinit var navContactsIcon: ImageView
@@ -72,16 +78,21 @@ class MainActivity : Activity() {
     private lateinit var btnCall: ImageButton
 
     // 2. Recents Views
+    private lateinit var layoutRecentsEmpty: View
+    private lateinit var btnOpenDialerFromRecents: TextView
     private lateinit var recentsListView: ListView
-    private lateinit var recentsEmptyText: TextView
     private lateinit var btnClearRecents: TextView
 
     // 3. Contacts Views
     private lateinit var contactSearchEdit: EditText
+    private lateinit var btnSearchClear: ImageView
+    private lateinit var layoutContactsEmpty: View
     private lateinit var contactsListView: ListView
     private lateinit var contactsEmptyText: TextView
 
     // 4. Settings & Diagnostics Views
+    private lateinit var layoutThemeRow: View
+    private lateinit var textCurrentTheme: TextView
     private lateinit var btnProviderJio: Button
     private lateinit var btnProviderGeneric: Button
     private lateinit var textActiveProviderDesc: TextView
@@ -116,6 +127,7 @@ class MainActivity : Activity() {
     private lateinit var logsScrollView: ScrollView
 
     // 5. In-Call Overlay Views
+    private lateinit var inCallAvatarText: TextView
     private lateinit var inCallContactName: TextView
     private lateinit var inCallRemoteText: TextView
     private lateinit var inCallStatusText: TextView
@@ -154,21 +166,6 @@ class MainActivity : Activity() {
     private var currentActiveTab = 0
     private var diagnosticsExpanded = true
 
-    // Semantic Strict No-Blue Colors
-    companion object {
-        const val COLOR_GREEN = "#16A34A"
-        const val COLOR_GREEN_DARK = "#15803D"
-        const val COLOR_RED = "#DC2626"
-        const val COLOR_AMBER = "#D97706"
-        const val COLOR_CHARCOAL_DARK = "#1C1917"
-        const val COLOR_CHARCOAL_NAV = "#292524"
-        const val COLOR_SURFACE_BTN = "#F5F5F4"
-        const val COLOR_TEXT_PRIMARY = "#1C1917"
-        const val COLOR_TEXT_SECONDARY = "#78716C"
-        const val COLOR_TEXT_MUTED = "#A8A29E"
-        const val COLOR_WHITE = "#FFFFFF"
-    }
-
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
             isServiceBound = true
@@ -187,6 +184,7 @@ class MainActivity : Activity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        ThemeManager.applyTheme(this)
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
@@ -235,12 +233,19 @@ class MainActivity : Activity() {
     }
 
     private fun initViews() {
+        viewStatusDot = findViewById(R.id.viewStatusDot)
         topStatusBadge = findViewById(R.id.topStatusBadge)
         bottomNavBar = findViewById(R.id.bottomNavBar)
+
         navDialerBtn = findViewById(R.id.navDialerBtn)
         navRecentsBtn = findViewById(R.id.navRecentsBtn)
         navContactsBtn = findViewById(R.id.navContactsBtn)
         navSettingsBtn = findViewById(R.id.navSettingsBtn)
+
+        pillNavDialer = findViewById(R.id.pillNavDialer)
+        pillNavRecents = findViewById(R.id.pillNavRecents)
+        pillNavContacts = findViewById(R.id.pillNavContacts)
+        pillNavSettings = findViewById(R.id.pillNavSettings)
 
         navDialerIcon = findViewById(R.id.navDialerIcon)
         navRecentsIcon = findViewById(R.id.navRecentsIcon)
@@ -264,14 +269,19 @@ class MainActivity : Activity() {
         btnBackspace = findViewById(R.id.btnBackspace)
         btnCall = findViewById(R.id.btnCall)
 
+        layoutRecentsEmpty = findViewById(R.id.layoutRecentsEmpty)
+        btnOpenDialerFromRecents = findViewById(R.id.btnOpenDialerFromRecents)
         recentsListView = findViewById(R.id.recentsListView)
-        recentsEmptyText = findViewById(R.id.recentsEmptyText)
         btnClearRecents = findViewById(R.id.btnClearRecents)
 
         contactSearchEdit = findViewById(R.id.contactSearchEdit)
+        btnSearchClear = findViewById(R.id.btnSearchClear)
+        layoutContactsEmpty = findViewById(R.id.layoutContactsEmpty)
         contactsListView = findViewById(R.id.contactsListView)
         contactsEmptyText = findViewById(R.id.contactsEmptyText)
 
+        layoutThemeRow = findViewById(R.id.layoutThemeRow)
+        textCurrentTheme = findViewById(R.id.textCurrentTheme)
         btnProviderJio = findViewById(R.id.btnProviderJio)
         btnProviderGeneric = findViewById(R.id.btnProviderGeneric)
         textActiveProviderDesc = findViewById(R.id.textActiveProviderDesc)
@@ -306,6 +316,7 @@ class MainActivity : Activity() {
         btnClearLogs = findViewById(R.id.btnClearLogs)
         logsScrollView = findViewById(R.id.logsScrollView)
 
+        inCallAvatarText = findViewById(R.id.inCallAvatarText)
         inCallContactName = findViewById(R.id.inCallContactName)
         inCallRemoteText = findViewById(R.id.inCallRemoteText)
         inCallStatusText = findViewById(R.id.inCallStatusText)
@@ -368,21 +379,27 @@ class MainActivity : Activity() {
             viewSettings.visibility = if (tabIndex == 3) View.VISIBLE else View.GONE
         }
 
-        // Highlight selected nav tab
-        val white = Color.parseColor(COLOR_WHITE)
-        val muted = Color.parseColor(COLOR_TEXT_MUTED)
+        // Highlight selected nav tab with pill and accent colors
+        val activePillRes = R.drawable.bg_nav_pill
+        val activeColor = getColor(R.color.call_green)
+        val mutedColor = getColor(R.color.text_muted)
 
-        navDialerIcon.setColorFilter(if (tabIndex == 0) white else muted)
-        navDialerText.setTextColor(if (tabIndex == 0) white else muted)
+        pillNavDialer.setBackgroundResource(if (tabIndex == 0) activePillRes else 0)
+        pillNavRecents.setBackgroundResource(if (tabIndex == 1) activePillRes else 0)
+        pillNavContacts.setBackgroundResource(if (tabIndex == 2) activePillRes else 0)
+        pillNavSettings.setBackgroundResource(if (tabIndex == 3) activePillRes else 0)
 
-        navRecentsIcon.setColorFilter(if (tabIndex == 1) white else muted)
-        navRecentsText.setTextColor(if (tabIndex == 1) white else muted)
+        navDialerIcon.setColorFilter(if (tabIndex == 0) activeColor else mutedColor)
+        navDialerText.setTextColor(if (tabIndex == 0) activeColor else mutedColor)
 
-        navContactsIcon.setColorFilter(if (tabIndex == 2) white else muted)
-        navContactsText.setTextColor(if (tabIndex == 2) white else muted)
+        navRecentsIcon.setColorFilter(if (tabIndex == 1) activeColor else mutedColor)
+        navRecentsText.setTextColor(if (tabIndex == 1) activeColor else mutedColor)
 
-        navSettingsIcon.setColorFilter(if (tabIndex == 3) white else muted)
-        navSettingsText.setTextColor(if (tabIndex == 3) white else muted)
+        navContactsIcon.setColorFilter(if (tabIndex == 2) activeColor else mutedColor)
+        navContactsText.setTextColor(if (tabIndex == 2) activeColor else mutedColor)
+
+        navSettingsIcon.setColorFilter(if (tabIndex == 3) activeColor else mutedColor)
+        navSettingsText.setTextColor(if (tabIndex == 3) activeColor else mutedColor)
 
         if (tabIndex == 1) refreshRecentsList()
         if (tabIndex == 2) refreshContactsList()
@@ -397,21 +414,28 @@ class MainActivity : Activity() {
         )
 
         for ((id, char) in keyMap) {
-            findViewById<Button>(id).setOnClickListener {
+            findViewById<View>(id).setOnClickListener {
                 appendDialDigit(char.toString())
             }
         }
 
-        findViewById<Button>(R.id.key0).setOnLongClickListener {
+        findViewById<View>(R.id.key0).setOnLongClickListener {
             appendDialDigit("+")
             true
         }
 
         btnBackspace.setOnClickListener {
-            val text = dialNumberEdit.text.toString()
-            if (text.isNotEmpty()) {
-                dialNumberEdit.setText(text.dropLast(1))
-                dialNumberEdit.setSelection(dialNumberEdit.text.length)
+            val current = dialNumberEdit.text.toString()
+            if (current.isNotEmpty()) {
+                val pos = dialNumberEdit.selectionStart
+                if (pos > 0) {
+                    val updated = current.substring(0, pos - 1) + current.substring(pos)
+                    dialNumberEdit.setText(updated)
+                    dialNumberEdit.setSelection(pos - 1)
+                } else {
+                    dialNumberEdit.setText(current.dropLast(1))
+                    dialNumberEdit.setSelection(dialNumberEdit.text.length)
+                }
             }
         }
 
@@ -424,18 +448,14 @@ class MainActivity : Activity() {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {
                 val num = s?.toString()?.trim() ?: ""
+                btnBackspace.visibility = if (num.isNotEmpty()) View.VISIBLE else View.INVISIBLE
+                dialerAddToContacts.visibility = if (num.isNotEmpty()) View.VISIBLE else View.GONE
+
                 if (num.isNotEmpty()) {
-                    val resolved = callController.contacts.resolveContactName(num)
-                    if (resolved != null) {
-                        dialerNameHint.text = resolved
-                        dialerAddToContacts.visibility = View.GONE
-                    } else {
-                        dialerNameHint.text = "Tap Call to dial"
-                        dialerAddToContacts.visibility = if (num.length >= 3) View.VISIBLE else View.GONE
-                    }
+                    val contactName = callController.contacts.resolveContactName(num)
+                    dialerNameHint.text = contactName ?: "Prefix with 0 or +91 for mobile"
                 } else {
-                    dialerNameHint.text = "Prefix with 0 or +91 for mobile"
-                    dialerAddToContacts.visibility = View.GONE
+                    dialerNameHint.text = ""
                 }
             }
             override fun afterTextChanged(s: Editable?) = Unit
@@ -477,6 +497,10 @@ class MainActivity : Activity() {
     }
 
     private fun setupRecents() {
+        btnOpenDialerFromRecents.setOnClickListener {
+            switchTab(0)
+        }
+
         btnClearRecents.setOnClickListener {
             AlertDialog.Builder(this)
                 .setTitle("Clear History")
@@ -493,10 +517,10 @@ class MainActivity : Activity() {
     private fun refreshRecentsList() {
         val records = callController.callHistory.getRecords()
         if (records.isEmpty()) {
-            recentsEmptyText.visibility = View.VISIBLE
+            layoutRecentsEmpty.visibility = View.VISIBLE
             recentsListView.visibility = View.GONE
         } else {
-            recentsEmptyText.visibility = View.GONE
+            layoutRecentsEmpty.visibility = View.GONE
             recentsListView.visibility = View.VISIBLE
 
             val sdf = SimpleDateFormat("MMM d, HH:mm", Locale.getDefault())
@@ -505,16 +529,36 @@ class MainActivity : Activity() {
                     val view = convertView ?: LayoutInflater.from(context).inflate(R.layout.item_recent_call, parent, false)
                     val item = getItem(position) ?: return view
 
+                    val avatarText = view.findViewById<TextView>(R.id.recentAvatarText)
+                    val avatarImage = view.findViewById<ImageView>(R.id.recentAvatarImage)
                     val iconView = view.findViewById<ImageView>(R.id.recentTypeIcon)
                     val titleView = view.findViewById<TextView>(R.id.recentTitleText)
                     val subtitleView = view.findViewById<TextView>(R.id.recentSubtitleText)
                     val callBtn = view.findViewById<ImageView>(R.id.recentCallBtn)
 
+                    val target = item.name ?: item.number
+                    avatarText.text = AvatarHelper.getInitials(target)
+                    avatarText.background = AvatarHelper.createAvatarDrawable(target)
+                    avatarImage.visibility = View.GONE
+                    avatarText.visibility = View.VISIBLE
+
                     when (item.type) {
-                        CallType.OUTGOING -> iconView.setImageResource(R.drawable.ic_call_outgoing)
-                        CallType.INCOMING -> iconView.setImageResource(R.drawable.ic_call_incoming)
-                        CallType.MISSED -> iconView.setImageResource(R.drawable.ic_call_missed)
-                        CallType.REJECTED -> iconView.setImageResource(R.drawable.ic_phone_hangup)
+                        CallType.OUTGOING -> {
+                            iconView.setImageResource(R.drawable.ic_call_outgoing)
+                            iconView.setColorFilter(getColor(R.color.text_secondary))
+                        }
+                        CallType.INCOMING -> {
+                            iconView.setImageResource(R.drawable.ic_call_incoming)
+                            iconView.setColorFilter(getColor(R.color.call_green))
+                        }
+                        CallType.MISSED -> {
+                            iconView.setImageResource(R.drawable.ic_call_missed)
+                            iconView.setColorFilter(getColor(R.color.hangup_red))
+                        }
+                        CallType.REJECTED -> {
+                            iconView.setImageResource(R.drawable.ic_phone_hangup)
+                            iconView.setColorFilter(getColor(R.color.hangup_red))
+                        }
                     }
 
                     titleView.text = item.name ?: item.number
@@ -542,10 +586,16 @@ class MainActivity : Activity() {
     }
 
     private fun setupContacts() {
+        btnSearchClear.setOnClickListener {
+            contactSearchEdit.setText("")
+        }
+
         contactSearchEdit.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {
-                refreshContactsList(s?.toString() ?: "")
+                val q = s?.toString() ?: ""
+                btnSearchClear.visibility = if (q.isNotEmpty()) View.VISIBLE else View.GONE
+                refreshContactsList(q)
             }
             override fun afterTextChanged(s: Editable?) = Unit
         })
@@ -554,15 +604,15 @@ class MainActivity : Activity() {
     private fun refreshContactsList(query: String = "") {
         val contacts = callController.contacts.getContacts(query)
         if (contacts.isEmpty()) {
-            contactsEmptyText.visibility = View.VISIBLE
+            layoutContactsEmpty.visibility = View.VISIBLE
             contactsEmptyText.text = if (callController.contacts.hasContactsPermission()) {
-                "No contacts matching query"
+                if (query.isNotBlank()) "No contacts matching \"$query\"" else "No contacts found"
             } else {
                 "Grant Contacts permission to browse your contacts list"
             }
             contactsListView.visibility = View.GONE
         } else {
-            contactsEmptyText.visibility = View.GONE
+            layoutContactsEmpty.visibility = View.GONE
             contactsListView.visibility = View.VISIBLE
 
             val adapter = object : ArrayAdapter<ContactItem>(this, R.layout.item_contact, contacts) {
@@ -570,13 +620,30 @@ class MainActivity : Activity() {
                     val view = convertView ?: LayoutInflater.from(context).inflate(R.layout.item_contact, parent, false)
                     val item = getItem(position) ?: return view
 
-                    val avatar = view.findViewById<TextView>(R.id.contactAvatarText)
+                    val avatarText = view.findViewById<TextView>(R.id.contactAvatarText)
+                    val avatarImage = view.findViewById<ImageView>(R.id.contactAvatarImage)
                     val name = view.findViewById<TextView>(R.id.contactNameText)
                     val number = view.findViewById<TextView>(R.id.contactNumberText)
                     val callBtn = view.findViewById<ImageView>(R.id.contactCallBtn)
 
-                    val initial = item.name.firstOrNull()?.uppercase() ?: "C"
-                    avatar.text = initial
+                    if (!item.photoUri.isNullOrBlank()) {
+                        try {
+                            avatarImage.setImageURI(Uri.parse(item.photoUri))
+                            avatarImage.visibility = View.VISIBLE
+                            avatarText.visibility = View.GONE
+                        } catch (_: Exception) {
+                            avatarText.text = AvatarHelper.getInitials(item.name)
+                            avatarText.background = AvatarHelper.createAvatarDrawable(item.name)
+                            avatarImage.visibility = View.GONE
+                            avatarText.visibility = View.VISIBLE
+                        }
+                    } else {
+                        avatarText.text = AvatarHelper.getInitials(item.name)
+                        avatarText.background = AvatarHelper.createAvatarDrawable(item.name)
+                        avatarImage.visibility = View.GONE
+                        avatarText.visibility = View.VISIBLE
+                    }
+
                     name.text = item.name
                     number.text = item.number
 
@@ -600,6 +667,25 @@ class MainActivity : Activity() {
     }
 
     private fun setupSettings() {
+        layoutThemeRow.setOnClickListener {
+            val modes = AppThemeMode.values()
+            val titles = modes.map { it.title }.toTypedArray()
+            val currentMode = ThemeManager.getTheme(this)
+            val checkedItem = modes.indexOf(currentMode)
+
+            AlertDialog.Builder(this)
+                .setTitle("Choose Theme")
+                .setSingleChoiceItems(titles, checkedItem) { dialog, which ->
+                    val selected = modes[which]
+                    ThemeManager.setTheme(this, selected)
+                    textCurrentTheme.text = selected.title
+                    dialog.dismiss()
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+        textCurrentTheme.text = ThemeManager.getTheme(this).title
+
         btnProviderJio.setOnClickListener {
             callController.providerManager.setActiveProvider(ProviderType.JIO_FIBER)
             updateProviderUi()
@@ -686,7 +772,7 @@ class MainActivity : Activity() {
             val ip = gatewayIpEdit.text.toString().trim()
             if (ip.isNotEmpty()) gatewayClient?.gatewayIp = ip
 
-            otpResultText.text = "Checking direct authorization (STB Whitelist)..."
+            otpResultText.text = "Checking direct authorization..."
             btnCheckDirect.isEnabled = false
             Thread {
                 try {
@@ -697,7 +783,7 @@ class MainActivity : Activity() {
                         cfg.saveToPrefs(this@MainActivity)
                         runOnUiThread {
                             btnCheckDirect.isEnabled = true
-                            otpResultText.setTextColor(Color.parseColor(COLOR_GREEN))
+                            otpResultText.setTextColor(getColor(R.color.call_green))
                             otpResultText.text = "Direct authorization successful! Linked: +${cfg.cleanUsername}"
                             refreshStoredAccountSummary()
                             callController.sipEngine.start(cfg)
@@ -706,7 +792,7 @@ class MainActivity : Activity() {
                     } else {
                         runOnUiThread {
                             btnCheckDirect.isEnabled = true
-                            otpResultText.setTextColor(Color.parseColor(COLOR_TEXT_SECONDARY))
+                            otpResultText.setTextColor(getColor(R.color.text_secondary))
                             otpResultText.text = "Not pre-whitelisted (HTTP ${r.status}). Tap 'Send SMS OTP' below."
                         }
                     }
@@ -714,7 +800,7 @@ class MainActivity : Activity() {
                     val err = e.message ?: e.javaClass.simpleName
                     runOnUiThread {
                         btnCheckDirect.isEnabled = true
-                        otpResultText.setTextColor(Color.parseColor(COLOR_RED))
+                        otpResultText.setTextColor(getColor(R.color.hangup_red))
                         otpResultText.text = "Direct check error: $err"
                     }
                 }
@@ -725,7 +811,7 @@ class MainActivity : Activity() {
             val ip = gatewayIpEdit.text.toString().trim()
             if (ip.isNotEmpty()) gatewayClient?.gatewayIp = ip
 
-            otpResultText.text = "Requesting SMS OTP..."
+            otpResultText.text = "Requesting SMS verification code..."
             btnRequestOtp.isEnabled = false
             gatewayClient?.cookie = null
 
@@ -739,21 +825,21 @@ class MainActivity : Activity() {
                     val linked = r.headers["x-amn"] ?: "ABSENT"
 
                     val msg = if (status == 200) {
-                        "OTP requested! Cookie: $cookieStr | Linked: $linked\nEnter received OTP and tap 'Verify & Pair'."
+                        "OTP requested! Cookie: $cookieStr | Linked: $linked\nEnter received OTP and tap 'Verify & Save'."
                     } else {
                         "Router returned HTTP $status (Linked: $linked)"
                     }
 
                     runOnUiThread {
-                        otpResultText.setTextColor(Color.parseColor(if (status == 200) COLOR_GREEN else COLOR_RED))
+                        otpResultText.setTextColor(getColor(if (status == 200) R.color.call_green else R.color.hangup_red))
                         otpResultText.text = msg
                         btnRequestOtp.isEnabled = true
                     }
                 } catch (e: Exception) {
                     val err = e.message ?: e.javaClass.simpleName
                     runOnUiThread {
-                        otpResultText.setTextColor(Color.parseColor(COLOR_RED))
-                        otpResultText.text = "OTP request error: $err"
+                        otpResultText.setTextColor(getColor(R.color.hangup_red))
+                        otpResultText.text = "Request error: $err"
                         btnRequestOtp.isEnabled = true
                     }
                 }
@@ -761,29 +847,32 @@ class MainActivity : Activity() {
         }
 
         btnVerifyOtp.setOnClickListener {
+            val ip = gatewayIpEdit.text.toString().trim()
             val otp = otpInputEdit.text.toString().trim()
-            if (otp.length !in 4..8) {
-                Toast.makeText(this, "Enter 4 to 8 digit OTP", Toast.LENGTH_SHORT).show()
+            if (ip.isNotEmpty()) gatewayClient?.gatewayIp = ip
+
+            if (otp.isEmpty()) {
+                Toast.makeText(this, "Please enter OTP first", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
 
-            val ip = gatewayIpEdit.text.toString().trim()
-            if (ip.isNotEmpty()) gatewayClient?.gatewayIp = ip
-
-            otpResultText.text = "Verifying OTP..."
+            otpResultText.text = "Verifying code with router..."
             btnVerifyOtp.isEnabled = false
 
             Thread {
                 try {
-                    val client = gatewayClient ?: JioGatewayClient(this@MainActivity, ip).also { gatewayClient = it }
-                    val r = client.verifyOtp(otp)
-                    if (r.body.contains("<wap-provisioningdoc", ignoreCase = true)) {
-                        val cfg = SipConfigParser.parse(r.body, client.gatewayIp)
+                    val client = gatewayClient ?: return@Thread
+                    val res = client.verifyOtpAndFetchProfile(otp)
+                    val body = res.body
+
+                    if (body.contains("<wap-provisioningdoc", ignoreCase = true)) {
+                        val cfg = SipConfigParser.parse(body, client.gatewayIp)
                         cfg.saveToPrefs(this@MainActivity)
+
                         runOnUiThread {
                             btnVerifyOtp.isEnabled = true
-                            otpResultText.setTextColor(Color.parseColor(COLOR_GREEN))
-                            otpResultText.text = "OTP verified! Configured +${cfg.cleanUsername}"
+                            otpResultText.setTextColor(getColor(R.color.call_green))
+                            otpResultText.text = "Paired successfully! Registered: +${cfg.cleanUsername}"
                             refreshStoredAccountSummary()
                             callController.sipEngine.start(cfg)
                             switchTab(0)
@@ -791,15 +880,15 @@ class MainActivity : Activity() {
                     } else {
                         runOnUiThread {
                             btnVerifyOtp.isEnabled = true
-                            otpResultText.setTextColor(Color.parseColor(COLOR_RED))
-                            otpResultText.text = "Verification failed: HTTP ${r.status}"
+                            otpResultText.setTextColor(getColor(R.color.hangup_red))
+                            otpResultText.text = "Verification failed (HTTP ${res.status}). Check OTP code."
                         }
                     }
                 } catch (e: Exception) {
                     val err = e.message ?: e.javaClass.simpleName
                     runOnUiThread {
                         btnVerifyOtp.isEnabled = true
-                        otpResultText.setTextColor(Color.parseColor(COLOR_RED))
+                        otpResultText.setTextColor(getColor(R.color.hangup_red))
                         otpResultText.text = "Verification error: $err"
                     }
                 }
@@ -829,15 +918,17 @@ class MainActivity : Activity() {
         btnInCallMute.setOnClickListener {
             val muted = callController.toggleMute()
             textInCallMute.text = if (muted) "Unmute" else "Mute"
-            btnInCallMute.setBackgroundColor(Color.parseColor(if (muted) COLOR_AMBER else COLOR_SURFACE_BTN))
+            btnInCallMute.setBackgroundResource(if (muted) R.drawable.bg_call_button else R.drawable.bg_action_pill)
+            textInCallMute.setTextColor(getColor(if (muted) R.color.white else R.color.text_primary))
+            iconInCallMute.setColorFilter(getColor(if (muted) R.color.white else R.color.text_primary))
         }
 
         btnInCallSpeaker.setOnClickListener {
             val speaker = callController.toggleSpeaker()
             textInCallSpeaker.text = if (speaker) "Earpiece" else "Speaker"
-            btnInCallSpeaker.setBackgroundColor(Color.parseColor(if (speaker) COLOR_CHARCOAL_DARK else COLOR_SURFACE_BTN))
-            textInCallSpeaker.setTextColor(Color.parseColor(if (speaker) COLOR_WHITE else COLOR_TEXT_PRIMARY))
-            iconInCallSpeaker.setColorFilter(Color.parseColor(if (speaker) COLOR_WHITE else COLOR_TEXT_PRIMARY))
+            btnInCallSpeaker.setBackgroundResource(if (speaker) R.drawable.bg_call_button else R.drawable.bg_action_pill)
+            textInCallSpeaker.setTextColor(getColor(if (speaker) R.color.white else R.color.text_primary))
+            iconInCallSpeaker.setColorFilter(getColor(if (speaker) R.color.white else R.color.text_primary))
         }
 
         btnInCallBluetooth.setOnClickListener {
@@ -845,15 +936,16 @@ class MainActivity : Activity() {
             val turnOnBt = route != AudioRoute.BLUETOOTH
             callController.audioManagerHelper.setBluetooth(turnOnBt)
             val isBt = callController.audioManagerHelper.currentRoute == AudioRoute.BLUETOOTH
-            btnInCallBluetooth.setBackgroundColor(Color.parseColor(if (isBt) COLOR_CHARCOAL_DARK else COLOR_SURFACE_BTN))
-            textInCallBluetooth.setTextColor(Color.parseColor(if (isBt) COLOR_WHITE else COLOR_TEXT_PRIMARY))
-            iconInCallBluetooth.setColorFilter(Color.parseColor(if (isBt) COLOR_WHITE else COLOR_TEXT_PRIMARY))
+            btnInCallBluetooth.setBackgroundResource(if (isBt) R.drawable.bg_call_button else R.drawable.bg_action_pill)
+            textInCallBluetooth.setTextColor(getColor(if (isBt) R.color.white else R.color.text_primary))
+            iconInCallBluetooth.setColorFilter(getColor(if (isBt) R.color.white else R.color.text_primary))
         }
 
         btnInCallHold.setOnClickListener {
             val held = callController.toggleHold()
             textInCallHold.text = if (held) "Unhold" else "Hold"
-            btnInCallHold.setBackgroundColor(Color.parseColor(if (held) COLOR_AMBER else COLOR_SURFACE_BTN))
+            btnInCallHold.setBackgroundResource(if (held) R.drawable.bg_call_button else R.drawable.bg_action_pill)
+            textInCallHold.setTextColor(getColor(if (held) R.color.white else R.color.text_primary))
         }
 
         btnInCallKeypad.setOnClickListener {
@@ -921,24 +1013,22 @@ class MainActivity : Activity() {
         val callerName = callController.activeCallerName.value
         val durationSec = callController.callDurationSec.value
 
-        // Top Status Badge
+        // Top Status Badge & Dot
         when (regState) {
             SipEngine.RegistrationState.REGISTERED -> {
-                val cfg = SipConfig.loadFromPrefs(this)
-                topStatusBadge.text = "● Ready: +${cfg?.cleanUsername ?: ""}"
-                topStatusBadge.setTextColor(Color.parseColor(COLOR_GREEN))
+                viewStatusDot.setBackgroundResource(R.drawable.bg_status_dot_green)
+                topStatusBadge.text = "Ready"
+                topStatusBadge.setTextColor(getColor(R.color.call_green))
             }
             SipEngine.RegistrationState.REGISTERING -> {
-                topStatusBadge.text = "● Connecting..."
-                topStatusBadge.setTextColor(Color.parseColor(COLOR_AMBER))
+                viewStatusDot.setBackgroundResource(R.drawable.bg_status_dot_amber)
+                topStatusBadge.text = "Connecting"
+                topStatusBadge.setTextColor(getColor(R.color.warning_amber))
             }
-            SipEngine.RegistrationState.FAILED -> {
-                topStatusBadge.text = "● Offline (Error)"
-                topStatusBadge.setTextColor(Color.parseColor(COLOR_RED))
-            }
-            SipEngine.RegistrationState.UNREGISTERED -> {
-                topStatusBadge.text = "● Offline"
-                topStatusBadge.setTextColor(Color.parseColor(COLOR_TEXT_MUTED))
+            else -> {
+                viewStatusDot.setBackgroundResource(R.drawable.bg_status_dot_red)
+                topStatusBadge.text = "Offline"
+                topStatusBadge.setTextColor(getColor(R.color.text_muted))
             }
         }
 
@@ -957,8 +1047,12 @@ class MainActivity : Activity() {
             viewSettings.visibility = View.GONE
             bottomNavBar.visibility = View.GONE
 
-            inCallContactName.text = callerName ?: ""
+            val displayName = if (!callerName.isNullOrBlank()) callerName else remoteNum
+            inCallContactName.text = displayName
             inCallRemoteText.text = remoteNum
+            inCallAvatarText.text = AvatarHelper.getInitials(displayName)
+            inCallAvatarText.background = AvatarHelper.createAvatarDrawable(displayName)
+
             inCallStatusText.text = when (callState) {
                 SipEngine.CallState.CALLING -> "Calling..."
                 SipEngine.CallState.RINGING -> "Ringing..."
@@ -1026,19 +1120,23 @@ class MainActivity : Activity() {
 
     private fun updateProviderUi() {
         val isJio = callController.activeProvider.type == ProviderType.JIO_FIBER
+        val activeBg = R.drawable.bg_nav_pill
+        val activeColor = getColor(R.color.call_green)
+        val inactiveColor = getColor(R.color.text_secondary)
+
         if (isJio) {
-            btnProviderJio.setBackgroundColor(Color.parseColor(COLOR_CHARCOAL_DARK))
-            btnProviderJio.setTextColor(Color.parseColor(COLOR_WHITE))
-            btnProviderGeneric.setBackgroundColor(Color.parseColor(COLOR_SURFACE_BTN))
-            btnProviderGeneric.setTextColor(Color.parseColor(COLOR_TEXT_PRIMARY))
+            btnProviderJio.setBackgroundResource(activeBg)
+            btnProviderJio.setTextColor(activeColor)
+            btnProviderGeneric.background = null
+            btnProviderGeneric.setTextColor(inactiveColor)
             layoutJioSettings.visibility = View.VISIBLE
             layoutGenericSettings.visibility = View.GONE
             textActiveProviderDesc.text = "Active: Jio Fiber Voice (IMS SIP/TLS)"
         } else {
-            btnProviderGeneric.setBackgroundColor(Color.parseColor(COLOR_CHARCOAL_DARK))
-            btnProviderGeneric.setTextColor(Color.parseColor(COLOR_WHITE))
-            btnProviderJio.setBackgroundColor(Color.parseColor(COLOR_SURFACE_BTN))
-            btnProviderJio.setTextColor(Color.parseColor(COLOR_TEXT_PRIMARY))
+            btnProviderGeneric.setBackgroundResource(activeBg)
+            btnProviderGeneric.setTextColor(activeColor)
+            btnProviderJio.background = null
+            btnProviderJio.setTextColor(inactiveColor)
             layoutJioSettings.visibility = View.GONE
             layoutGenericSettings.visibility = View.VISIBLE
             textActiveProviderDesc.text = "Active: Generic SIP Provider"

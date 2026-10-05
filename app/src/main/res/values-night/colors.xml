@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Strict Zero-Blue Palette - Dark Mode -->
+    <!-- Surfaces & Neutrals -->
+    <color name="bg_main">#141615</color>
+    <color name="header_bg">#141615</color>
+    <color name="surface_card">#1E2220</color>
+    <color name="surface_button">#282D2A</color>
+    <color name="surface_button_pressed">#353B38</color>
+    <color name="surface_stroke">#333935</color>
+    <color name="nav_bg">#191C1B</color>
+    <color name="nav_pill_active">#1B3826</color>
+
+    <!-- Typography -->
+    <color name="text_primary">#F1F3F0</color>
+    <color name="text_secondary">#99A29B</color>
+    <color name="text_muted">#69716B</color>
+    <color name="text_on_accent">#FFFFFF</color>
+
+    <!-- Primary Accent (Vibrant Emerald for Dark Backgrounds) -->
+    <color name="accent_primary">#22C55E</color>
+    <color name="accent_primary_dark">#16A34A</color>
+    <color name="accent_container">#1B3826</color>
+
+    <!-- Semantic Accents (Green, Red, Amber - NO BLUE) -->
+    <color name="call_green">#22C55E</color>
+    <color name="call_green_dark">#16A34A</color>
+    <color name="hangup_red">#EF4444</color>
+    <color name="hangup_red_dark">#DC2626</color>
+    <color name="warning_amber">#F59E0B</color>
+    <color name="warning_amber_dark">#D97706</color>
+
+    <!-- Neutral Pure Colors -->
+    <color name="white">#FFFFFF</color>
+    <color name="black">#000000</color>
+    <color name="charcoal_dark">#191C1B</color>
+    <color name="charcoal_nav">#282D2A</color>
+    <color name="charcoal_light">#44403C</color>
+</resources>

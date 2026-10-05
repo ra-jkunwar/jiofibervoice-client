@@ -1,26 +1,39 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Strict No-Blue Palette -->
-    <!-- Neutrals -->
-    <color name="bg_main">#F9F9F8</color>
+    <!-- Strict Zero-Blue Palette - Light Mode -->
+    <!-- Surfaces & Neutrals -->
+    <color name="bg_main">#FAF9F6</color>
+    <color name="header_bg">#FAF9F6</color>
     <color name="surface_card">#FFFFFF</color>
-    <color name="surface_button">#F5F5F4</color>
-    <color name="surface_stroke">#E7E5E4</color>
-    <color name="text_primary">#1C1917</color>
-    <color name="text_secondary">#78716C</color>
+    <color name="surface_button">#F3F1EC</color>
+    <color name="surface_button_pressed">#E8E5DD</color>
+    <color name="surface_stroke">#E6E2D8</color>
+    <color name="nav_bg">#FFFFFF</color>
+    <color name="nav_pill_active">#DCFCE7</color>
+
+    <!-- Typography -->
+    <color name="text_primary">#191C1B</color>
+    <color name="text_secondary">#707973</color>
     <color name="text_muted">#A8A29E</color>
+    <color name="text_on_accent">#FFFFFF</color>
 
-    <!-- Header / Nav Charcoal -->
-    <color name="charcoal_dark">#1C1917</color>
-    <color name="charcoal_nav">#292524</color>
-    <color name="charcoal_light">#44403C</color>
+    <!-- Primary Accent (Emerald / Forest Green - NO BLUE) -->
+    <color name="accent_primary">#16A34A</color>
+    <color name="accent_primary_dark">#15803D</color>
+    <color name="accent_container">#DCFCE7</color>
 
-    <!-- Semantic Accents (Green, Amber, Red - NO BLUE) -->
+    <!-- Semantic Accents (Green, Red, Amber - NO BLUE) -->
     <color name="call_green">#16A34A</color>
     <color name="call_green_dark">#15803D</color>
     <color name="hangup_red">#DC2626</color>
     <color name="hangup_red_dark">#B91C1C</color>
     <color name="warning_amber">#D97706</color>
     <color name="warning_amber_dark">#B45309</color>
+
+    <!-- Neutral Pure Colors -->
     <color name="white">#FFFFFF</color>
+    <color name="black">#000000</color>
+    <color name="charcoal_dark">#191C1B</color>
+    <color name="charcoal_nav">#282D2A</color>
+    <color name="charcoal_light">#44403C</color>
 </resources>
