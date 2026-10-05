@@ -29,6 +29,9 @@ class AudioManagerHelper(private val context: Context) {
     private var originalSpeakerphoneOn: Boolean = false
     private var isCallActive = false
 
+    var isFocusGranted: Boolean = false
+        private set
+
     var currentRoute: AudioRoute = AudioRoute.EARPIECE
         private set
 
@@ -137,22 +140,26 @@ class AudioManagerHelper(private val context: Context) {
                     }
                     .build()
 
-                audioManager.requestAudioFocus(audioFocusRequest!!)
+                val res = audioManager.requestAudioFocus(audioFocusRequest!!)
+                isFocusGranted = (res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
             } else {
                 @Suppress("DEPRECATION")
-                audioManager.requestAudioFocus(
+                val res = audioManager.requestAudioFocus(
                     { focusChange -> Log.d(TAG, "Audio focus changed: $focusChange") },
                     AudioManager.STREAM_VOICE_CALL,
                     AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
                 )
+                isFocusGranted = (res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
             }
         } catch (e: Exception) {
+            isFocusGranted = false
             Log.w(TAG, "Error requesting audio focus: ${e.message}")
         }
     }
 
     private fun abandonAudioFocus() {
         try {
+            isFocusGranted = false
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
                 audioFocusRequest = null

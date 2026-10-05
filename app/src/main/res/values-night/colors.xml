@@ -2,44 +2,44 @@
 <resources>
     <!-- Strict Zero-Blue Palette - Dark Mode (Warm Charcoal & Vibrant Emerald) -->
     <!-- Surfaces & Neutrals -->
-    <color name="bg_main">#131413</color>
-    <color name="header_bg">#131413</color>
-    <color name="surface_card">#1B1E1C</color>
-    <color name="surface_card_subtle">#222624</color>
-    <color name="surface_button">#252927</color>
-    <color name="surface_button_pressed">#323835</color>
-    <color name="surface_stroke">#313734</color>
-    <color name="surface_divider">#272C29</color>
-    <color name="nav_bg">#181A19</color>
-    <color name="nav_pill_active">#1C3524</color>
+    <color name="bg_main">#101311</color>
+    <color name="header_bg">#101311</color>
+    <color name="surface_card">#1B201D</color>
+    <color name="surface_card_subtle">#252927</color>
+    <color name="surface_button">#1B201D</color>
+    <color name="surface_button_pressed">#2B342F</color>
+    <color name="surface_stroke">#2B322E</color>
+    <color name="surface_divider">#2B322E</color>
+    <color name="nav_bg">#101311</color>
+    <color name="nav_pill_active">#183324</color>
 
     <!-- Typography -->
-    <color name="text_primary">#F5F5F4</color>
-    <color name="text_secondary">#A1A1AA</color>
-    <color name="text_muted">#71717A</color>
+    <color name="text_primary">#F5F2EA</color>
+    <color name="text_secondary">#A5AAA6</color>
+    <color name="text_muted">#6F736F</color>
     <color name="text_on_accent">#FFFFFF</color>
 
     <!-- Primary Accent (Vibrant Emerald for Dark Surfaces) -->
-    <color name="accent_primary">#22C55E</color>
-    <color name="accent_primary_dark">#16A34A</color>
-    <color name="accent_container">#1B3826</color>
+    <color name="accent_primary">#20B26B</color>
+    <color name="accent_primary_dark">#173E2B</color>
+    <color name="accent_container">#183324</color>
 
-    <!-- Supporting Accent (Warm Amber / Gold) -->
-    <color name="accent_secondary">#F59E0B</color>
-    <color name="accent_secondary_dark">#D97706</color>
+    <!-- Supporting Accent (Terracotta) -->
+    <color name="accent_secondary">#C9785D</color>
+    <color name="accent_secondary_dark">#A66B55</color>
 
     <!-- Semantic Accents (Green, Red, Amber - NO BLUE) -->
-    <color name="call_green">#22C55E</color>
-    <color name="call_green_dark">#16A34A</color>
-    <color name="hangup_red">#EF4444</color>
-    <color name="hangup_red_dark">#DC2626</color>
-    <color name="warning_amber">#F59E0B</color>
-    <color name="warning_amber_dark">#D97706</color>
+    <color name="call_green">#20B26B</color>
+    <color name="call_green_dark">#173E2B</color>
+    <color name="hangup_red">#D94A45</color>
+    <color name="hangup_red_dark">#B33834</color>
+    <color name="warning_amber">#D2A74B</color>
+    <color name="warning_amber_dark">#D08A2C</color>
 
     <!-- Neutral Pure Colors -->
     <color name="white">#FFFFFF</color>
     <color name="black">#000000</color>
-    <color name="charcoal_dark">#131413</color>
-    <color name="charcoal_nav">#252927</color>
+    <color name="charcoal_dark">#101311</color>
+    <color name="charcoal_nav">#1B201D</color>
     <color name="charcoal_light">#44403C</color>
 </resources>

@@ -38,8 +38,11 @@ class SipService : Service() {
         const val ACTION_HANGUP = "com.example.jiofibervoice.ACTION_HANGUP"
         const val ACTION_MUTE = "com.example.jiofibervoice.ACTION_MUTE"
         const val ACTION_SPEAKER = "com.example.jiofibervoice.ACTION_SPEAKER"
+        const val ACTION_PROMOTE_CALL = "com.example.jiofibervoice.ACTION_PROMOTE_CALL"
 
         var isServiceRunning = false
+            private set
+        var isMicrophoneFgsActive = false
             private set
     }
 
@@ -108,6 +111,10 @@ class SipService : Service() {
                 callController.toggleSpeaker()
                 updateCallNotification(callController.activeRemoteNumber.value, callController.callState.value)
             }
+            ACTION_PROMOTE_CALL -> {
+                val remoteNum = intent?.getStringExtra("EXTRA_REMOTE_NUMBER") ?: callController.activeRemoteNumber.value
+                updateCallNotification(remoteNum, callController.callState.value)
+            }
         }
         return START_STICKY
     }
@@ -172,6 +179,7 @@ class SipService : Service() {
             .setOngoing(true)
             .build()
 
+        isMicrophoneFgsActive = false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val type = ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL
             try {
@@ -245,7 +253,29 @@ class SipService : Service() {
             .setOngoing(true)
             .build()
 
-        nm.notify(NOTIFICATION_ID_CALL, notification)
+        val types = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL
+        } else 0
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                startForeground(NOTIFICATION_ID_CALL, notification, types)
+                isMicrophoneFgsActive = true
+            } catch (_: Exception) {
+                try {
+                    startForeground(NOTIFICATION_ID_CALL, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL)
+                    isMicrophoneFgsActive = false
+                } catch (_: Exception) {
+                    startForeground(NOTIFICATION_ID_CALL, notification)
+                    isMicrophoneFgsActive = false
+                }
+            }
+        } else {
+            startForeground(NOTIFICATION_ID_CALL, notification)
+            isMicrophoneFgsActive = true
+        }
     }
 
     private fun showIncomingCallNotification(caller: String) {
@@ -332,6 +362,7 @@ class SipService : Service() {
             SipEngine.CallState.ENDED, SipEngine.CallState.IDLE -> {
                 stopRinging()
                 cancelCallNotification()
+                startForegroundStatusNotification("Voice Dialer Ready", "Registered to voice service")
             }
         }
     }
@@ -344,6 +375,7 @@ class SipService : Service() {
     override fun onDestroy() {
         super.onDestroy()
         isServiceRunning = false
+        isMicrophoneFgsActive = false
         stopRinging()
         cancelCallNotification()
     }

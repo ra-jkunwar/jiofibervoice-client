@@ -1,12 +1,30 @@
 package com.example.jiofibervoice
 
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.telecom.DisconnectCause
+import android.util.Log
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.Collections
+
+data class MicrophoneDiagnostics(
+    val permissionGranted: Boolean,
+    val serviceState: String,
+    val audioRecordState: String,
+    val audioFocusState: String,
+    val audioRoute: String,
+    val encoderState: String,
+    val encoderFrames: Long,
+    val rtpTxPackets: Long,
+    val rtpRxPackets: Long
+)
 
 /**
  * Central Call Controller decoupling call logic, audio management, and telephony session
@@ -120,6 +138,7 @@ class CallController private constructor(private val appContext: Context) : Voic
 
         wakeLockHelper.acquireLocks()
         audioManagerHelper.startCallAudio(useSpeaker = _isSpeakerOn.value)
+        promoteServiceForCall(clean, SipEngine.CallState.CALLING)
 
         activeProvider.makeCall(clean)
         mainHandler.post(telemetryPollRunnable)
@@ -128,8 +147,30 @@ class CallController private constructor(private val appContext: Context) : Voic
     fun answerCall() {
         audioManagerHelper.startCallAudio(useSpeaker = _isSpeakerOn.value)
         wakeLockHelper.acquireLocks()
+        promoteServiceForCall(_activeRemoteNumber.value, SipEngine.CallState.CONNECTED)
         activeProvider.answerCall()
         mainHandler.post(telemetryPollRunnable)
+    }
+
+    private fun promoteServiceForCall(remoteNum: String, state: SipEngine.CallState) {
+        try {
+            val intent = Intent(appContext, SipService::class.java).apply {
+                action = SipService.ACTION_PROMOTE_CALL
+                putExtra("EXTRA_REMOTE_NUMBER", remoteNum)
+                putExtra("EXTRA_CALL_STATE", state.name)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                try {
+                    appContext.startForegroundService(intent)
+                } catch (_: Exception) {
+                    appContext.startService(intent)
+                }
+            } else {
+                appContext.startService(intent)
+            }
+        } catch (e: Exception) {
+            Log.w("CallController", "Failed to promote service for call: ${e.message}")
+        }
     }
 
     fun declineCall() {
@@ -177,6 +218,12 @@ class CallController private constructor(private val appContext: Context) : Voic
         mainHandler.removeCallbacks(callTimerRunnable)
         wakeLockHelper.releaseLocks()
         audioManagerHelper.stopCallAudio()
+        try {
+            VoiceConnectionService.currentConnection?.let {
+                it.setDisconnected(DisconnectCause(DisconnectCause.LOCAL))
+                it.destroy()
+            }
+        } catch (_: Exception) {}
         _isMuted.value = false
         _isHeld.value = false
         _callDurationSec.value = 0L
@@ -217,6 +264,9 @@ class CallController private constructor(private val appContext: Context) : Voic
                         callStartTimeMs = System.currentTimeMillis()
                         mainHandler.post(callTimerRunnable)
                     }
+                    try {
+                        VoiceConnectionService.currentConnection?.setActive()
+                    } catch (_: Exception) {}
                 }
                 SipEngine.CallState.ENDED, SipEngine.CallState.IDLE -> {
                     cleanupCall()
@@ -226,6 +276,42 @@ class CallController private constructor(private val appContext: Context) : Voic
 
             onCallStateListener?.invoke(state, remoteNumber, message)
         }
+    }
+
+    fun getMicrophoneDiagnostics(): MicrophoneDiagnostics {
+        val hasMicPermission = ContextCompat.checkSelfPermission(
+            appContext,
+            android.Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+
+        val sState = if (SipService.isServiceRunning) {
+            if (SipService.isMicrophoneFgsActive) "FOREGROUND (phoneCall|microphone)"
+            else "FOREGROUND (phoneCall)"
+        } else "STOPPED"
+
+        val arState = when (_callState.value) {
+            SipEngine.CallState.CONNECTED -> "ACTIVE"
+            SipEngine.CallState.CALLING, SipEngine.CallState.RINGING -> "INITIALIZING"
+            else -> "IDLE"
+        }
+
+        val encState = when (_callState.value) {
+            SipEngine.CallState.CONNECTED -> "STREAMING"
+            else -> "IDLE"
+        }
+
+        val diag = _rtpDiagnostics.value
+        return MicrophoneDiagnostics(
+            permissionGranted = hasMicPermission,
+            serviceState = sState,
+            audioRecordState = arState,
+            audioFocusState = if (audioManagerHelper.isFocusGranted) "GAINED" else "NONE",
+            audioRoute = audioManagerHelper.currentRoute.name,
+            encoderState = encState,
+            encoderFrames = diag.txPackets,
+            rtpTxPackets = diag.txPackets,
+            rtpRxPackets = diag.rxPackets
+        )
     }
 
     override fun onIncomingCall(callerNumber: String) {

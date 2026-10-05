@@ -8,7 +8,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
-import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -24,6 +23,7 @@ import android.view.ViewGroup
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -31,8 +31,12 @@ import android.widget.ListView
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.text.SimpleDateFormat
@@ -41,6 +45,10 @@ import java.util.Date
 import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
+
+    // Root & System Inset Views
+    private lateinit var rootLayout: FrameLayout
+    private lateinit var topAppBar: LinearLayout
 
     // Top Navigation & Status Indicator
     private lateinit var viewStatusDot: View
@@ -63,11 +71,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var navContactsText: TextView
     private lateinit var navSettingsText: TextView
 
-    // View Containers
+    // View Containers (Main Tabs & Sub-screens)
     private lateinit var viewDialer: View
     private lateinit var viewRecents: View
     private lateinit var viewContacts: View
     private lateinit var viewSettings: View
+    private lateinit var viewVoiceServiceSetup: ScrollView
+    private lateinit var viewDiagnostics: ScrollView
     private lateinit var viewInCall: View
 
     // 1. Dialer Views
@@ -90,9 +100,18 @@ class MainActivity : AppCompatActivity() {
     private lateinit var contactsListView: ListView
     private lateinit var contactsEmptyText: TextView
 
-    // 4. Settings & Diagnostics Views
+    // 4. Settings & Sub-screen Navigation Views
     private lateinit var layoutThemeRow: View
     private lateinit var textCurrentTheme: TextView
+    private lateinit var layoutAudioRoutingRow: View
+    private lateinit var layoutBgCallingRow: View
+    private lateinit var layoutProviderRow: View
+    private lateinit var layoutVoiceSetupRow: View
+    private lateinit var layoutDiagnosticsRow: View
+    private lateinit var btnBackFromVoiceSetup: ImageView
+    private lateinit var btnBackFromDiagnostics: ImageView
+
+    // Settings / Voice Setup Content
     private lateinit var btnProviderJio: Button
     private lateinit var btnProviderGeneric: Button
     private lateinit var textActiveProviderDesc: TextView
@@ -116,11 +135,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var otpInputEdit: EditText
     private lateinit var btnVerifyOtp: Button
     private lateinit var otpResultText: TextView
+
+    // Diagnostics Content
+    private lateinit var diagMicDetailsText: TextView
+    private lateinit var diagRtpMetricsText: TextView
+    private lateinit var diagSipStatusText: TextView
     private lateinit var headerDiagnosticsToggle: View
     private lateinit var diagnosticsContentLayout: View
     private lateinit var diagnosticsToggleIcon: ImageView
-    private lateinit var diagRtpMetricsText: TextView
-    private lateinit var diagSipStatusText: TextView
     private lateinit var sipLogsText: TextView
     private lateinit var btnCopyLogs: TextView
     private lateinit var btnClearLogs: TextView
@@ -166,6 +188,9 @@ class MainActivity : AppCompatActivity() {
     private var currentActiveTab = 0
     private var diagnosticsExpanded = true
 
+    private var pendingMicAction: (() -> Unit)? = null
+    private val REQ_CODE_MIC = 201
+
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
             isServiceBound = true
@@ -185,18 +210,23 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         ThemeManager.applyTheme(this)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
         callController = CallController.getInstance(this)
+        VoiceConnectionService.registerPhoneAccount(this)
 
         initViews()
+        setupWindowInsets()
+        setupBackNavigation()
         setupNavigation()
         setupDialer()
         setupRecents()
         setupContacts()
         setupSettings()
         setupInCallControls()
+        setupIncomingCallHandler()
 
         requestAppPermissions()
 
@@ -233,6 +263,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun initViews() {
+        rootLayout = findViewById(R.id.rootLayout)
+        topAppBar = findViewById(R.id.topAppBar)
         viewStatusDot = findViewById(R.id.viewStatusDot)
         topStatusBadge = findViewById(R.id.topStatusBadge)
         bottomNavBar = findViewById(R.id.bottomNavBar)
@@ -261,6 +293,8 @@ class MainActivity : AppCompatActivity() {
         viewRecents = findViewById(R.id.viewRecents)
         viewContacts = findViewById(R.id.viewContacts)
         viewSettings = findViewById(R.id.viewSettings)
+        viewVoiceServiceSetup = findViewById(R.id.viewVoiceServiceSetup)
+        viewDiagnostics = findViewById(R.id.viewDiagnostics)
         viewInCall = findViewById(R.id.viewInCall)
 
         dialNumberEdit = findViewById(R.id.dialNumberEdit)
@@ -282,6 +316,14 @@ class MainActivity : AppCompatActivity() {
 
         layoutThemeRow = findViewById(R.id.layoutThemeRow)
         textCurrentTheme = findViewById(R.id.textCurrentTheme)
+        layoutAudioRoutingRow = findViewById(R.id.layoutAudioRoutingRow)
+        layoutBgCallingRow = findViewById(R.id.layoutBgCallingRow)
+        layoutProviderRow = findViewById(R.id.layoutProviderRow)
+        layoutVoiceSetupRow = findViewById(R.id.layoutVoiceSetupRow)
+        layoutDiagnosticsRow = findViewById(R.id.layoutDiagnosticsRow)
+        btnBackFromVoiceSetup = findViewById(R.id.btnBackFromVoiceSetup)
+        btnBackFromDiagnostics = findViewById(R.id.btnBackFromDiagnostics)
+
         btnProviderJio = findViewById(R.id.btnProviderJio)
         btnProviderGeneric = findViewById(R.id.btnProviderGeneric)
         textActiveProviderDesc = findViewById(R.id.textActiveProviderDesc)
@@ -306,11 +348,12 @@ class MainActivity : AppCompatActivity() {
         btnVerifyOtp = findViewById(R.id.btnVerifyOtp)
         otpResultText = findViewById(R.id.otpResultText)
 
+        diagMicDetailsText = findViewById(R.id.diagMicDetailsText)
+        diagRtpMetricsText = findViewById(R.id.diagRtpMetricsText)
+        diagSipStatusText = findViewById(R.id.diagSipStatusText)
         headerDiagnosticsToggle = findViewById(R.id.headerDiagnosticsToggle)
         diagnosticsContentLayout = findViewById(R.id.diagnosticsContentLayout)
         diagnosticsToggleIcon = findViewById(R.id.diagnosticsToggleIcon)
-        diagRtpMetricsText = findViewById(R.id.diagRtpMetricsText)
-        diagSipStatusText = findViewById(R.id.diagSipStatusText)
         sipLogsText = findViewById(R.id.sipLogsText)
         btnCopyLogs = findViewById(R.id.btnCopyLogs)
         btnClearLogs = findViewById(R.id.btnClearLogs)
@@ -346,6 +389,86 @@ class MainActivity : AppCompatActivity() {
         btnDeclineCall = findViewById(R.id.btnDeclineCall)
     }
 
+    private fun setupWindowInsets() {
+        ViewCompat.setOnApplyWindowInsetsListener(rootLayout) { _, insets ->
+            val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val density = resources.displayMetrics.density
+
+            // Dynamic padding for Top App Bar to clear status bar
+            topAppBar.setPadding(
+                topAppBar.paddingLeft,
+                systemBars.top + (4 * density).toInt(),
+                topAppBar.paddingRight,
+                (4 * density).toInt()
+            )
+
+            // Dynamic padding for Bottom Nav Bar to clear navigation bar / gesture pill
+            bottomNavBar.setPadding(
+                bottomNavBar.paddingLeft,
+                bottomNavBar.paddingTop,
+                bottomNavBar.paddingRight,
+                systemBars.bottom + (4 * density).toInt()
+            )
+
+            // In-Call Full Overlay accounts for both top and bottom insets
+            viewInCall.setPadding(
+                viewInCall.paddingLeft,
+                systemBars.top + (16 * density).toInt(),
+                viewInCall.paddingRight,
+                systemBars.bottom + (24 * density).toInt()
+            )
+
+            // Dynamic bottom inset padding for lists and sub-screens so content is never obscured
+            val bottomPadding = systemBars.bottom
+            viewVoiceServiceSetup.setPadding(0, 0, 0, bottomPadding)
+            viewDiagnostics.setPadding(0, 0, 0, bottomPadding)
+            viewSettings.setPadding(0, 0, 0, bottomPadding)
+            recentsListView.setPadding(0, 0, 0, bottomPadding)
+            contactsListView.setPadding(0, 0, 0, bottomPadding)
+
+            insets
+        }
+    }
+
+    private fun setupBackNavigation() {
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                when {
+                    viewVoiceServiceSetup.visibility == View.VISIBLE || viewDiagnostics.visibility == View.VISIBLE -> {
+                        hideSubScreen()
+                    }
+                    callController.callState.value in listOf(
+                        SipEngine.CallState.CALLING,
+                        SipEngine.CallState.RINGING,
+                        SipEngine.CallState.CONNECTED
+                    ) -> {
+                        // Move task to back: Call audio & RTP continue running seamlessly in background
+                        moveTaskToBack(true)
+                    }
+                    currentActiveTab != 0 -> {
+                        switchTab(0)
+                    }
+                    else -> {
+                        isEnabled = false
+                        onBackPressedDispatcher.onBackPressed()
+                        isEnabled = true
+                    }
+                }
+            }
+        })
+    }
+
+    private fun setupIncomingCallHandler() {
+        callController.onIncomingCallListener = { caller ->
+            runOnUiThread {
+                val name = callController.contacts.resolveContactName(caller) ?: caller
+                incomingCallerName.text = name
+                incomingCallerText.text = caller
+                incomingCallCard.visibility = View.VISIBLE
+            }
+        }
+    }
+
     private fun setupNavigation() {
         navDialerBtn.setOnClickListener { switchTab(0) }
         navRecentsBtn.setOnClickListener { switchTab(1) }
@@ -356,6 +479,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun switchTab(tabIndex: Int) {
         currentActiveTab = tabIndex
+        viewVoiceServiceSetup.visibility = View.GONE
+        viewDiagnostics.visibility = View.GONE
 
         val isCallActive = callController.callState.value in listOf(
             SipEngine.CallState.CALLING,
@@ -403,6 +528,21 @@ class MainActivity : AppCompatActivity() {
 
         if (tabIndex == 1) refreshRecentsList()
         if (tabIndex == 2) refreshContactsList()
+    }
+
+    private fun showSubScreen(subView: View) {
+        viewVoiceServiceSetup.visibility = if (subView == viewVoiceServiceSetup) View.VISIBLE else View.GONE
+        viewDiagnostics.visibility = if (subView == viewDiagnostics) View.VISIBLE else View.GONE
+        viewSettings.visibility = View.GONE
+        viewDialer.visibility = View.GONE
+        viewRecents.visibility = View.GONE
+        viewContacts.visibility = View.GONE
+    }
+
+    private fun hideSubScreen() {
+        viewVoiceServiceSetup.visibility = View.GONE
+        viewDiagnostics.visibility = View.GONE
+        switchTab(3)
     }
 
     private fun setupDialer() {
@@ -475,8 +615,10 @@ class MainActivity : AppCompatActivity() {
         btnCall.setOnClickListener {
             val number = dialNumberEdit.text.toString().trim()
             if (number.isNotEmpty()) {
-                callController.startCall(number)
-                switchTab(currentActiveTab)
+                performWithMicPermission {
+                    callController.startCall(number)
+                    switchTab(0)
+                }
             } else {
                 // If input is empty, load most recent dialed number
                 val lastOut = callController.callHistory.getRecords().firstOrNull { it.type == CallType.OUTGOING }
@@ -568,14 +710,18 @@ class MainActivity : AppCompatActivity() {
 
                     view.setOnClickListener {
                         dialNumberEdit.setText(item.number)
-                        callController.startCall(item.number)
-                        switchTab(0)
+                        performWithMicPermission {
+                            callController.startCall(item.number)
+                            switchTab(0)
+                        }
                     }
 
                     callBtn.setOnClickListener {
                         dialNumberEdit.setText(item.number)
-                        callController.startCall(item.number)
-                        switchTab(0)
+                        performWithMicPermission {
+                            callController.startCall(item.number)
+                            switchTab(0)
+                        }
                     }
 
                     return view
@@ -649,14 +795,18 @@ class MainActivity : AppCompatActivity() {
 
                     view.setOnClickListener {
                         dialNumberEdit.setText(item.number)
-                        callController.startCall(item.number)
-                        switchTab(0)
+                        performWithMicPermission {
+                            callController.startCall(item.number)
+                            switchTab(0)
+                        }
                     }
 
                     callBtn.setOnClickListener {
                         dialNumberEdit.setText(item.number)
-                        callController.startCall(item.number)
-                        switchTab(0)
+                        performWithMicPermission {
+                            callController.startCall(item.number)
+                            switchTab(0)
+                        }
                     }
 
                     return view
@@ -685,6 +835,57 @@ class MainActivity : AppCompatActivity() {
                 .show()
         }
         textCurrentTheme.text = ThemeManager.getTheme(this).title
+
+        layoutAudioRoutingRow.setOnClickListener {
+            val routes = arrayOf("Earpiece", "Speaker", "Bluetooth")
+            val currentRoute = callController.audioManagerHelper.currentRoute
+            val checked = when (currentRoute) {
+                AudioRoute.EARPIECE -> 0
+                AudioRoute.SPEAKER -> 1
+                AudioRoute.BLUETOOTH -> 2
+                else -> 0
+            }
+            AlertDialog.Builder(this)
+                .setTitle("Audio Routing")
+                .setSingleChoiceItems(routes, checked) { dialog, which ->
+                    when (which) {
+                        0 -> callController.audioManagerHelper.setSpeaker(false)
+                        1 -> callController.audioManagerHelper.setSpeaker(true)
+                        2 -> callController.audioManagerHelper.setBluetooth(true)
+                    }
+                    dialog.dismiss()
+                }
+                .setNegativeButton("Close", null)
+                .show()
+        }
+
+        layoutBgCallingRow.setOnClickListener {
+            AlertDialog.Builder(this)
+                .setTitle("Background Calling")
+                .setMessage("Voice Dialer runs an active Foreground Service during calls so your audio and microphone transmission continue uninterrupted when you switch apps or lock your screen.")
+                .setPositiveButton("OK", null)
+                .show()
+        }
+
+        layoutProviderRow.setOnClickListener {
+            showSubScreen(viewVoiceServiceSetup)
+        }
+
+        layoutVoiceSetupRow.setOnClickListener {
+            showSubScreen(viewVoiceServiceSetup)
+        }
+
+        layoutDiagnosticsRow.setOnClickListener {
+            showSubScreen(viewDiagnostics)
+        }
+
+        btnBackFromVoiceSetup.setOnClickListener {
+            hideSubScreen()
+        }
+
+        btnBackFromDiagnostics.setOnClickListener {
+            hideSubScreen()
+        }
 
         btnProviderJio.setOnClickListener {
             callController.providerManager.setActiveProvider(ProviderType.JIO_FIBER)
@@ -994,15 +1195,33 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnAnswerCall.setOnClickListener {
-            incomingCallCard.visibility = View.GONE
-            callController.answerCall()
-            switchTab(currentActiveTab)
+            performWithMicPermission {
+                incomingCallCard.visibility = View.GONE
+                callController.answerCall()
+                switchTab(currentActiveTab)
+            }
         }
 
         btnDeclineCall.setOnClickListener {
             incomingCallCard.visibility = View.GONE
             callController.declineCall()
             switchTab(currentActiveTab)
+        }
+    }
+
+    private fun performWithMicPermission(action: () -> Unit) {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            action()
+        } else {
+            AlertDialog.Builder(this)
+                .setTitle("Microphone Permission Required")
+                .setMessage("Voice Dialer requires microphone access to transmit your voice during phone calls.")
+                .setPositiveButton("Grant Permission") { _, _ ->
+                    pendingMicAction = action
+                    requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_CODE_MIC)
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
         }
     }
 
@@ -1049,6 +1268,8 @@ class MainActivity : AppCompatActivity() {
             viewRecents.visibility = View.GONE
             viewContacts.visibility = View.GONE
             viewSettings.visibility = View.GONE
+            viewVoiceServiceSetup.visibility = View.GONE
+            viewDiagnostics.visibility = View.GONE
             bottomNavBar.visibility = View.GONE
 
             val displayName = if (!callerName.isNullOrBlank()) callerName else remoteNum
@@ -1073,9 +1294,27 @@ class MainActivity : AppCompatActivity() {
             inCallCodecBadge.text = "${diag.currentCodec} ${diag.sampleRate / 1000}kHz • $align"
         } else {
             viewInCall.visibility = View.GONE
-            bottomNavBar.visibility = View.VISIBLE
-            switchTab(currentActiveTab)
+            if (incomingCallCard.visibility == View.VISIBLE && callState != SipEngine.CallState.RINGING) {
+                incomingCallCard.visibility = View.GONE
+            }
+            if (viewVoiceServiceSetup.visibility != View.VISIBLE && viewDiagnostics.visibility != View.VISIBLE) {
+                bottomNavBar.visibility = View.VISIBLE
+                switchTab(currentActiveTab)
+            }
         }
+
+        // Live Microphone & FGS Lifecycle Diagnostics
+        val micDiag = callController.getMicrophoneDiagnostics()
+        val micSummary = buildString {
+            append("Permission:  ").append(if (micDiag.permissionGranted) "GRANTED" else "DENIED").append("\n")
+            append("Service:     ").append(micDiag.serviceState).append("\n")
+            append("AudioRecord: ").append(micDiag.audioRecordState).append("\n")
+            append("Audio Focus: ").append(micDiag.audioFocusState).append("\n")
+            append("Audio Route: ").append(micDiag.audioRoute).append("\n")
+            append("Encoder:     ").append(micDiag.encoderState).append(" (").append(micDiag.encoderFrames).append(" frames)\n")
+            append("RTP Packets: TX ").append(micDiag.rtpTxPackets).append(" | RX ").append(micDiag.rtpRxPackets)
+        }
+        diagMicDetailsText.text = micSummary
 
         // Diagnostics Card Updates
         val diag = callController.rtpDiagnostics.value
@@ -1208,6 +1447,14 @@ class MainActivity : AppCompatActivity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_CODE_MIC) {
+            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                pendingMicAction?.invoke()
+            } else {
+                Toast.makeText(this, "Microphone permission is required to place calls.", Toast.LENGTH_SHORT).show()
+            }
+            pendingMicAction = null
+        }
         refreshContactsList()
     }
 
