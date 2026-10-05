@@ -4,7 +4,7 @@ import android.graphics.drawable.GradientDrawable
 
 /**
  * Generates deterministic initials and avatar background colors strictly excluding blue.
- * Palette: Emerald, Deep Forest, Sage, Warm Amber, Ochre, Terracotta, Muted Plum, Burgundy, Charcoal.
+ * Palette: Emerald, Deep Forest, Sage, Warm Amber, Ochre, Terracotta, Warm Olive, Burgundy, Charcoal.
  */
 object AvatarHelper {
     val AVATAR_COLORS = intArrayOf(
@@ -14,7 +14,7 @@ object AvatarHelper {
         0xFFD97706.toInt(), // Warm Amber
         0xFFB45309.toInt(), // Ochre
         0xFFC2410C.toInt(), // Terracotta
-        0xFF701A75.toInt(), // Muted Plum
+        0xFF4D7C0F.toInt(), // Warm Olive
         0xFF831843.toInt(), // Burgundy
         0xFF44403C.toInt()  // Charcoal
     )
@@ -39,7 +39,7 @@ object AvatarHelper {
         val parts = trimmed.split(Regex("\\s+")).filter { it.isNotEmpty() }
         return when {
             parts.size >= 2 -> "${parts[0].first().uppercaseChar()}${parts[1].first().uppercaseChar()}"
-            parts.size == 1 && parts[0].length >= 2 -> "${parts[0][0].uppercaseChar()}${parts[0][1].lowercaseChar()}"
+            parts.size == 1 && parts[0].length >= 2 -> "${parts[0][0].uppercaseChar()}${parts[0][1].uppercaseChar()}"
             else -> "${parts[0].first().uppercaseChar()}"
         }
     }
