@@ -9,10 +9,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.util.Collections
 
 /**
- * Central Call Controller decoupling call logic, audio management, and SIP/RTP session
+ * Central Call Controller decoupling call logic, audio management, and telephony session
  * from MainActivity lifecycle. Survives Activity destruction, screen lock, and app switching.
+ * Integrates ProviderManager while keeping existing Jio voice handling completely intact.
  */
-class CallController private constructor(private val appContext: Context) : SipEngine.SipEventListener {
+class CallController private constructor(private val appContext: Context) : VoiceProviderListener {
 
     companion object {
         @Volatile
@@ -25,7 +26,17 @@ class CallController private constructor(private val appContext: Context) : SipE
         }
     }
 
-    val sipEngine = SipEngine(appContext)
+    // Telephony Providers
+    val jioProvider = JioVoiceProvider(appContext, SipEngine(appContext))
+    val providerManager = ProviderManager(appContext, jioProvider)
+
+    // Legacy direct accessor for backward compatibility
+    val sipEngine: SipEngine
+        get() = jioProvider.sipEngine
+
+    val activeProvider: VoiceProvider
+        get() = providerManager.activeProvider
+
     val callHistory = CallHistoryManager(appContext)
     val contacts = ContactsManager(appContext)
     val audioManagerHelper = AudioManagerHelper(appContext)
@@ -62,7 +73,7 @@ class CallController private constructor(private val appContext: Context) : SipE
     private val _isHeld = MutableStateFlow(false)
     val isHeld: StateFlow<Boolean> = _isHeld.asStateFlow()
 
-    private val _rtpDiagnostics = MutableStateFlow(sipEngine.rtpEngine.getDiagnostics())
+    private val _rtpDiagnostics = MutableStateFlow(activeProvider.getDiagnostics())
     val rtpDiagnostics: StateFlow<RtpDiagnostics> = _rtpDiagnostics.asStateFlow()
 
     private val logList = Collections.synchronizedList(mutableListOf<String>())
@@ -86,7 +97,7 @@ class CallController private constructor(private val appContext: Context) : SipE
 
     private val telemetryPollRunnable = object : Runnable {
         override fun run() {
-            _rtpDiagnostics.value = sipEngine.rtpEngine.getDiagnostics()
+            _rtpDiagnostics.value = activeProvider.getDiagnostics()
             if (_callState.value in listOf(SipEngine.CallState.CALLING, SipEngine.CallState.RINGING, SipEngine.CallState.CONNECTED)) {
                 mainHandler.postDelayed(this, 1000L)
             }
@@ -94,7 +105,7 @@ class CallController private constructor(private val appContext: Context) : SipE
     }
 
     init {
-        sipEngine.listener = this
+        providerManager.listener = this
     }
 
     fun startCall(targetNumber: String) {
@@ -110,46 +121,40 @@ class CallController private constructor(private val appContext: Context) : SipE
         wakeLockHelper.acquireLocks()
         audioManagerHelper.startCallAudio(useSpeaker = _isSpeakerOn.value)
 
-        // Ensure configured and started
-        val cfg = SipConfig.loadFromPrefs(appContext)
-        if (cfg != null && sipEngine.registrationState != SipEngine.RegistrationState.REGISTERED) {
-            sipEngine.start(cfg)
-        }
-
-        sipEngine.makeCall(clean)
+        activeProvider.makeCall(clean)
         mainHandler.post(telemetryPollRunnable)
     }
 
     fun answerCall() {
         audioManagerHelper.startCallAudio(useSpeaker = _isSpeakerOn.value)
         wakeLockHelper.acquireLocks()
-        sipEngine.answerCall()
+        activeProvider.answerCall()
         mainHandler.post(telemetryPollRunnable)
     }
 
     fun declineCall() {
         recordCall(CallType.REJECTED, _activeRemoteNumber.value, _activeCallerName.value, 0L)
-        sipEngine.declineCall()
+        activeProvider.declineCall()
         cleanupCall()
     }
 
     fun endCall() {
         val duration = _callDurationSec.value
         recordCall(currentCallDirection, _activeRemoteNumber.value, _activeCallerName.value, duration)
-        sipEngine.endCall()
+        activeProvider.endCall()
         cleanupCall()
     }
 
     fun toggleMute(): Boolean {
-        val newMute = !sipEngine.rtpEngine.isMuted
-        sipEngine.rtpEngine.isMuted = newMute
+        val newMute = !activeProvider.isMuted()
+        activeProvider.setMute(newMute)
         _isMuted.value = newMute
         return newMute
     }
 
     fun toggleSpeaker(): Boolean {
-        val newSpeaker = !sipEngine.rtpEngine.isSpeakerOn
-        sipEngine.rtpEngine.isSpeakerOn = newSpeaker
+        val newSpeaker = !activeProvider.isSpeakerOn()
+        activeProvider.setSpeaker(newSpeaker)
         audioManagerHelper.setSpeakerphone(newSpeaker)
         _isSpeakerOn.value = newSpeaker
         _audioRoute.value = audioManagerHelper.currentRoute
@@ -157,14 +162,14 @@ class CallController private constructor(private val appContext: Context) : SipE
     }
 
     fun toggleHold(): Boolean {
-        val newHold = !sipEngine.rtpEngine.isHeld
-        sipEngine.rtpEngine.isHeld = newHold
+        val newHold = !activeProvider.isHeld()
+        activeProvider.setHold(newHold)
         _isHeld.value = newHold
         return newHold
     }
 
     fun sendDtmf(digit: Char) {
-        sipEngine.sendDtmf(digit)
+        activeProvider.sendDtmf(digit)
     }
 
     private fun cleanupCall() {
@@ -191,7 +196,7 @@ class CallController private constructor(private val appContext: Context) : SipE
         }
     }
 
-    // SipEventListener Implementation
+    // VoiceProviderListener Implementation
     override fun onRegistrationStateChanged(state: SipEngine.RegistrationState, message: String) {
         mainHandler.post {
             _registrationState.value = state
@@ -234,7 +239,7 @@ class CallController private constructor(private val appContext: Context) : SipE
         }
     }
 
-    override fun onSipLog(log: String) {
+    override fun onLog(log: String) {
         logList.add(log)
         while (logList.size > 500) {
             logList.removeAt(0)
@@ -249,4 +254,3 @@ class CallController private constructor(private val appContext: Context) : SipE
         _sipLogs.value = emptyList()
     }
 }
-

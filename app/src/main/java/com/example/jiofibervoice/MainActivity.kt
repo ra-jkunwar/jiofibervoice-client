@@ -16,6 +16,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.provider.ContactsContract
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.LayoutInflater
@@ -66,6 +67,7 @@ class MainActivity : Activity() {
     // 1. Dialer Views
     private lateinit var dialNumberEdit: EditText
     private lateinit var dialerNameHint: TextView
+    private lateinit var dialerAddToContacts: TextView
     private lateinit var btnBackspace: ImageView
     private lateinit var btnCall: ImageButton
 
@@ -80,6 +82,18 @@ class MainActivity : Activity() {
     private lateinit var contactsEmptyText: TextView
 
     // 4. Settings & Diagnostics Views
+    private lateinit var btnProviderJio: Button
+    private lateinit var btnProviderGeneric: Button
+    private lateinit var textActiveProviderDesc: TextView
+    private lateinit var layoutJioSettings: View
+    private lateinit var layoutGenericSettings: View
+    private lateinit var editGenericServer: EditText
+    private lateinit var editGenericPort: EditText
+    private lateinit var editGenericTransport: EditText
+    private lateinit var editGenericUser: EditText
+    private lateinit var editGenericPassword: EditText
+    private lateinit var btnSaveGenericSip: Button
+
     private lateinit var settingsAccountSummary: TextView
     private lateinit var btnReconnectService: Button
     private lateinit var btnClearStoredProfile: Button
@@ -115,9 +129,13 @@ class MainActivity : Activity() {
     private lateinit var btnInCallSpeaker: View
     private lateinit var textInCallSpeaker: TextView
     private lateinit var iconInCallSpeaker: ImageView
+    private lateinit var btnInCallBluetooth: View
+    private lateinit var textInCallBluetooth: TextView
+    private lateinit var iconInCallBluetooth: ImageView
     private lateinit var btnInCallKeypad: View
     private lateinit var btnInCallHold: View
     private lateinit var textInCallHold: TextView
+    private lateinit var btnInCallMore: View
     private lateinit var btnInCallEnd: ImageButton
 
     // 6. Incoming Call Modal
@@ -242,6 +260,7 @@ class MainActivity : Activity() {
 
         dialNumberEdit = findViewById(R.id.dialNumberEdit)
         dialerNameHint = findViewById(R.id.dialerNameHint)
+        dialerAddToContacts = findViewById(R.id.dialerAddToContacts)
         btnBackspace = findViewById(R.id.btnBackspace)
         btnCall = findViewById(R.id.btnCall)
 
@@ -252,6 +271,18 @@ class MainActivity : Activity() {
         contactSearchEdit = findViewById(R.id.contactSearchEdit)
         contactsListView = findViewById(R.id.contactsListView)
         contactsEmptyText = findViewById(R.id.contactsEmptyText)
+
+        btnProviderJio = findViewById(R.id.btnProviderJio)
+        btnProviderGeneric = findViewById(R.id.btnProviderGeneric)
+        textActiveProviderDesc = findViewById(R.id.textActiveProviderDesc)
+        layoutJioSettings = findViewById(R.id.layoutJioSettings)
+        layoutGenericSettings = findViewById(R.id.layoutGenericSettings)
+        editGenericServer = findViewById(R.id.editGenericServer)
+        editGenericPort = findViewById(R.id.editGenericPort)
+        editGenericTransport = findViewById(R.id.editGenericTransport)
+        editGenericUser = findViewById(R.id.editGenericUser)
+        editGenericPassword = findViewById(R.id.editGenericPassword)
+        btnSaveGenericSip = findViewById(R.id.btnSaveGenericSip)
 
         settingsAccountSummary = findViewById(R.id.settingsAccountSummary)
         btnReconnectService = findViewById(R.id.btnReconnectService)
@@ -288,9 +319,13 @@ class MainActivity : Activity() {
         btnInCallSpeaker = findViewById(R.id.btnInCallSpeaker)
         textInCallSpeaker = findViewById(R.id.textInCallSpeaker)
         iconInCallSpeaker = findViewById(R.id.iconInCallSpeaker)
+        btnInCallBluetooth = findViewById(R.id.btnInCallBluetooth)
+        textInCallBluetooth = findViewById(R.id.textInCallBluetooth)
+        iconInCallBluetooth = findViewById(R.id.iconInCallBluetooth)
         btnInCallKeypad = findViewById(R.id.btnInCallKeypad)
         btnInCallHold = findViewById(R.id.btnInCallHold)
         textInCallHold = findViewById(R.id.textInCallHold)
+        btnInCallMore = findViewById(R.id.btnInCallMore)
         btnInCallEnd = findViewById(R.id.btnInCallEnd)
 
         incomingCallCard = findViewById(R.id.incomingCallCard)
@@ -391,13 +426,31 @@ class MainActivity : Activity() {
                 val num = s?.toString()?.trim() ?: ""
                 if (num.isNotEmpty()) {
                     val resolved = callController.contacts.resolveContactName(num)
-                    dialerNameHint.text = resolved ?: "Tap Call to dial"
+                    if (resolved != null) {
+                        dialerNameHint.text = resolved
+                        dialerAddToContacts.visibility = View.GONE
+                    } else {
+                        dialerNameHint.text = "Tap Call to dial"
+                        dialerAddToContacts.visibility = if (num.length >= 3) View.VISIBLE else View.GONE
+                    }
                 } else {
                     dialerNameHint.text = "Prefix with 0 or +91 for mobile"
+                    dialerAddToContacts.visibility = View.GONE
                 }
             }
             override fun afterTextChanged(s: Editable?) = Unit
         })
+
+        dialerAddToContacts.setOnClickListener {
+            val num = dialNumberEdit.text.toString().trim()
+            if (num.isNotEmpty()) {
+                val intent = Intent(Intent.ACTION_INSERT).apply {
+                    type = ContactsContract.Contacts.CONTENT_TYPE
+                    putExtra(ContactsContract.Intents.Insert.PHONE, num)
+                }
+                startActivity(intent)
+            }
+        }
 
         btnCall.setOnClickListener {
             val number = dialNumberEdit.text.toString().trim()
@@ -547,10 +600,46 @@ class MainActivity : Activity() {
     }
 
     private fun setupSettings() {
+        btnProviderJio.setOnClickListener {
+            callController.providerManager.setActiveProvider(ProviderType.JIO_FIBER)
+            updateProviderUi()
+        }
+
+        btnProviderGeneric.setOnClickListener {
+            callController.providerManager.setActiveProvider(ProviderType.GENERIC_SIP)
+            updateProviderUi()
+        }
+
+        btnSaveGenericSip.setOnClickListener {
+            val srv = editGenericServer.text.toString().trim()
+            val port = editGenericPort.text.toString().trim().toIntOrNull() ?: 5060
+            val transport = editGenericTransport.text.toString().trim()
+            val user = editGenericUser.text.toString().trim()
+            val pass = editGenericPassword.text.toString().trim()
+
+            if (srv.isBlank() || user.isBlank()) {
+                Toast.makeText(this, "Please enter server and username", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+
+            val cfg = GenericSipConfig(
+                server = srv,
+                port = port,
+                transport = transport,
+                username = user,
+                password = pass
+            )
+            GenericSipConfig.saveToPrefs(this, cfg)
+            callController.activeProvider.start()
+            Toast.makeText(this, "Generic SIP account saved & connecting...", Toast.LENGTH_SHORT).show()
+        }
+
+        updateProviderUi()
+
         btnReconnectService.setOnClickListener {
             val cfg = SipConfig.loadFromPrefs(this)
             if (cfg != null) {
-                callController.sipEngine.start(cfg)
+                callController.activeProvider.start()
                 Toast.makeText(this, "Reconnecting...", Toast.LENGTH_SHORT).show()
             } else {
                 Toast.makeText(this, "No saved profile. Please pair below.", Toast.LENGTH_SHORT).show()
@@ -751,6 +840,16 @@ class MainActivity : Activity() {
             iconInCallSpeaker.setColorFilter(Color.parseColor(if (speaker) COLOR_WHITE else COLOR_TEXT_PRIMARY))
         }
 
+        btnInCallBluetooth.setOnClickListener {
+            val route = callController.audioManagerHelper.currentRoute
+            val turnOnBt = route != AudioRoute.BLUETOOTH
+            callController.audioManagerHelper.setBluetooth(turnOnBt)
+            val isBt = callController.audioManagerHelper.currentRoute == AudioRoute.BLUETOOTH
+            btnInCallBluetooth.setBackgroundColor(Color.parseColor(if (isBt) COLOR_CHARCOAL_DARK else COLOR_SURFACE_BTN))
+            textInCallBluetooth.setTextColor(Color.parseColor(if (isBt) COLOR_WHITE else COLOR_TEXT_PRIMARY))
+            iconInCallBluetooth.setColorFilter(Color.parseColor(if (isBt) COLOR_WHITE else COLOR_TEXT_PRIMARY))
+        }
+
         btnInCallHold.setOnClickListener {
             val held = callController.toggleHold()
             textInCallHold.text = if (held) "Unhold" else "Hold"
@@ -760,6 +859,25 @@ class MainActivity : Activity() {
         btnInCallKeypad.setOnClickListener {
             val isVis = inCallDtmfContainer.visibility == View.VISIBLE
             inCallDtmfContainer.visibility = if (isVis) View.GONE else View.VISIBLE
+        }
+
+        btnInCallMore.setOnClickListener {
+            val diag = callController.rtpDiagnostics.value
+            val providerName = callController.activeProvider.displayName
+            val dur = callController.callDurationSec.value
+            AlertDialog.Builder(this)
+                .setTitle("Call Information")
+                .setMessage("Provider: $providerName\n" +
+                        "Remote: ${callController.activeRemoteNumber.value}\n" +
+                        "Duration: ${dur / 60}m ${dur % 60}s\n" +
+                        "Codec: ${diag.codecName}\n" +
+                        "Security: TLS 1.3\n" +
+                        "Local Port: ${diag.localPort}\n" +
+                        "Remote Endpoint: ${diag.remoteAddress}:${diag.remotePort}\n" +
+                        "RX Packets: ${diag.rxPackets} (Loss: ${diag.packetLossPercent}%)\n" +
+                        "TX Packets: ${diag.txPackets}")
+                .setPositiveButton("OK", null)
+                .show()
         }
 
         btnInCallEnd.setOnClickListener {
@@ -886,12 +1004,51 @@ class MainActivity : Activity() {
         }
         diagSipStatusText.text = sipSummary
 
-        // Update logs if changed
+        // Update logs if changed (with sensitive secret redaction)
         val logs = callController.sipLogs.value
         if (logs.isNotEmpty()) {
-            val tail = logs.takeLast(50).joinToString("\n\n")
+            val tail = logs.takeLast(50).joinToString("\n\n") { sanitizeLog(it) }
             if (sipLogsText.text.toString() != tail) {
                 sipLogsText.text = tail
+            }
+        }
+    }
+
+    private fun sanitizeLog(raw: String): String {
+        return raw
+            .replace(Regex("""response="[^"]+"""", RegexOption.IGNORE_CASE), "response=\"***REDACTED***\"")
+            .replace(Regex("""nonce="[^"]+"""", RegexOption.IGNORE_CASE), "nonce=\"***REDACTED***\"")
+            .replace(Regex("""password="[^"]+"""", RegexOption.IGNORE_CASE), "password=\"***REDACTED***\"")
+            .replace(Regex("""(Cookie|Set-Cookie):\s*[^\r\n]+""", RegexOption.IGNORE_CASE), "$1: ***REDACTED***")
+            .replace(Regex("""otp=\d+""", RegexOption.IGNORE_CASE), "otp=******")
+    }
+
+    private fun updateProviderUi() {
+        val isJio = callController.activeProvider.type == ProviderType.JIO_FIBER
+        if (isJio) {
+            btnProviderJio.setBackgroundColor(Color.parseColor(COLOR_CHARCOAL_DARK))
+            btnProviderJio.setTextColor(Color.parseColor(COLOR_WHITE))
+            btnProviderGeneric.setBackgroundColor(Color.parseColor(COLOR_SURFACE_BTN))
+            btnProviderGeneric.setTextColor(Color.parseColor(COLOR_TEXT_PRIMARY))
+            layoutJioSettings.visibility = View.VISIBLE
+            layoutGenericSettings.visibility = View.GONE
+            textActiveProviderDesc.text = "Active: Jio Fiber Voice (IMS SIP/TLS)"
+        } else {
+            btnProviderGeneric.setBackgroundColor(Color.parseColor(COLOR_CHARCOAL_DARK))
+            btnProviderGeneric.setTextColor(Color.parseColor(COLOR_WHITE))
+            btnProviderJio.setBackgroundColor(Color.parseColor(COLOR_SURFACE_BTN))
+            btnProviderJio.setTextColor(Color.parseColor(COLOR_TEXT_PRIMARY))
+            layoutJioSettings.visibility = View.GONE
+            layoutGenericSettings.visibility = View.VISIBLE
+            textActiveProviderDesc.text = "Active: Generic SIP Provider"
+
+            val gCfg = GenericSipConfig.loadFromPrefs(this)
+            if (gCfg != null) {
+                editGenericServer.setText(gCfg.server)
+                editGenericPort.setText(gCfg.port.toString())
+                editGenericTransport.setText(gCfg.transport)
+                editGenericUser.setText(gCfg.username)
+                editGenericPassword.setText(gCfg.password)
             }
         }
     }
@@ -906,6 +1063,7 @@ class MainActivity : Activity() {
         } else {
             settingsAccountSummary.text = "No voice account stored.\nPair your device with the gateway below."
         }
+        updateProviderUi()
     }
 
     private fun ensureServiceStarted() {

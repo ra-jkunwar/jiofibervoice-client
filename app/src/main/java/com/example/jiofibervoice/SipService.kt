@@ -76,14 +76,11 @@ class SipService : Service() {
         when (intent?.action) {
             ACTION_START -> {
                 startForegroundStatusNotification("Voice Dialer Ready", "Connecting to voice service...")
-                val cfg = SipConfig.loadFromPrefs(applicationContext)
-                if (cfg != null) {
-                    callController.sipEngine.start(cfg)
-                }
+                callController.activeProvider.start()
             }
             ACTION_STOP -> {
                 callController.endCall()
-                callController.sipEngine.stop()
+                callController.activeProvider.stop()
                 stopRinging()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
