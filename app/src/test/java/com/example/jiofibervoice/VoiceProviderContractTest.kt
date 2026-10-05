@@ -18,9 +18,9 @@ class VoiceProviderContractTest {
         var isAnswered = false
         var isEnded = false
         var lastDtmf: Char? = null
-        var muted = false
-        var speaker = false
-        var held = false
+        private var mutedState = false
+        private var speakerState = false
+        private var heldState = false
 
         override fun initialize() {}
         override fun start() { isStarted = true }
@@ -32,12 +32,12 @@ class VoiceProviderContractTest {
         override fun declineCall() { isEnded = true }
         override fun endCall() { isEnded = true }
         override fun sendDtmf(digit: Char) { lastDtmf = digit }
-        override fun setMute(muted: Boolean) { this.muted = muted }
-        override fun isMuted(): Boolean = muted
-        override fun setSpeaker(speaker: Boolean) { this.speaker = speaker }
-        override fun isSpeakerOn(): Boolean = speaker
-        override fun setHold(hold: Boolean) { this.held = hold }
-        override fun isHeld(): Boolean = held
+        override fun setMute(muted: Boolean) { this.mutedState = muted }
+        override fun isMuted(): Boolean = mutedState
+        override fun setSpeaker(speaker: Boolean) { this.speakerState = speaker }
+        override fun isSpeakerOn(): Boolean = speakerState
+        override fun setHold(hold: Boolean) { this.heldState = hold }
+        override fun isHeld(): Boolean = heldState
         override fun getDiagnostics(): RtpDiagnostics = RtpDiagnostics()
     }
 
