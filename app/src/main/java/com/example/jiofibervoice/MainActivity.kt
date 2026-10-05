@@ -849,8 +849,8 @@ class MainActivity : AppCompatActivity() {
                 .setTitle("Audio Routing")
                 .setSingleChoiceItems(routes, checked) { dialog, which ->
                     when (which) {
-                        0 -> callController.audioManagerHelper.setSpeaker(false)
-                        1 -> callController.audioManagerHelper.setSpeaker(true)
+                        0 -> callController.audioManagerHelper.setSpeakerphone(false)
+                        1 -> callController.audioManagerHelper.setSpeakerphone(true)
                         2 -> callController.audioManagerHelper.setBluetooth(true)
                     }
                     dialog.dismiss()
