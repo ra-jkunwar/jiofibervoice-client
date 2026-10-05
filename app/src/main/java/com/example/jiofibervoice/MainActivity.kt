@@ -118,12 +118,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var otpResultText: TextView
     private lateinit var headerDiagnosticsToggle: View
     private lateinit var diagnosticsContentLayout: View
-    private lateinit var diagnosticsToggleIcon: TextView
+    private lateinit var diagnosticsToggleIcon: ImageView
     private lateinit var diagRtpMetricsText: TextView
     private lateinit var diagSipStatusText: TextView
     private lateinit var sipLogsText: TextView
-    private lateinit var btnCopyLogs: Button
-    private lateinit var btnClearLogs: Button
+    private lateinit var btnCopyLogs: TextView
+    private lateinit var btnClearLogs: TextView
     private lateinit var logsScrollView: ScrollView
 
     // 5. In-Call Overlay Views
@@ -898,7 +898,7 @@ class MainActivity : AppCompatActivity() {
         headerDiagnosticsToggle.setOnClickListener {
             diagnosticsExpanded = !diagnosticsExpanded
             diagnosticsContentLayout.visibility = if (diagnosticsExpanded) View.VISIBLE else View.GONE
-            diagnosticsToggleIcon.text = if (diagnosticsExpanded) "▼" else "▶"
+            diagnosticsToggleIcon.rotation = if (diagnosticsExpanded) 180f else 0f
         }
 
         btnCopyLogs.setOnClickListener {
@@ -1170,15 +1170,21 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun ensureServiceStarted() {
-        val serviceIntent = Intent(this, SipService::class.java).apply {
-            action = SipService.ACTION_START
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            startForegroundService(serviceIntent)
-        } else {
-            startService(serviceIntent)
-        }
-        bindService(serviceIntent, serviceConnection, Context.BIND_AUTO_CREATE)
+        try {
+            val serviceIntent = Intent(this, SipService::class.java).apply {
+                action = SipService.ACTION_START
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                try {
+                    startForegroundService(serviceIntent)
+                } catch (_: Exception) {
+                    startService(serviceIntent)
+                }
+            } else {
+                startService(serviceIntent)
+            }
+            bindService(serviceIntent, serviceConnection, Context.BIND_AUTO_CREATE)
+        } catch (_: Exception) {}
     }
 
     private fun requestAppPermissions() {
