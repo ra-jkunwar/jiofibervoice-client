@@ -861,8 +861,8 @@ class MainActivity : AppCompatActivity() {
 
             Thread {
                 try {
-                    val client = gatewayClient ?: return@Thread
-                    val res = client.verifyOtpAndFetchProfile(otp)
+                    val client = gatewayClient ?: JioGatewayClient(this@MainActivity, ip).also { gatewayClient = it }
+                    val res = client.verifyOtp(otp)
                     val body = res.body
 
                     if (body.contains("<wap-provisioningdoc", ignoreCase = true)) {
