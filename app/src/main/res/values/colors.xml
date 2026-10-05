@@ -1,26 +1,32 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Strict Zero-Blue Palette - Light Mode -->
+    <!-- Strict Zero-Blue Palette - Light Mode (Warm Ivory & Deep Emerald) -->
     <!-- Surfaces & Neutrals -->
-    <color name="bg_main">#FAF9F6</color>
-    <color name="header_bg">#FAF9F6</color>
+    <color name="bg_main">#FAF8F5</color>
+    <color name="header_bg">#FAF8F5</color>
     <color name="surface_card">#FFFFFF</color>
-    <color name="surface_button">#F3F1EC</color>
-    <color name="surface_button_pressed">#E8E5DD</color>
-    <color name="surface_stroke">#E6E2D8</color>
+    <color name="surface_card_subtle">#F7F5F0</color>
+    <color name="surface_button">#F3EFE8</color>
+    <color name="surface_button_pressed">#E8E2D6</color>
+    <color name="surface_stroke">#E5DFD4</color>
+    <color name="surface_divider">#EBE5DC</color>
     <color name="nav_bg">#FFFFFF</color>
-    <color name="nav_pill_active">#DCFCE7</color>
+    <color name="nav_pill_active">#E8F5E9</color>
 
     <!-- Typography -->
-    <color name="text_primary">#191C1B</color>
-    <color name="text_secondary">#707973</color>
+    <color name="text_primary">#1C1917</color>
+    <color name="text_secondary">#78716C</color>
     <color name="text_muted">#A8A29E</color>
     <color name="text_on_accent">#FFFFFF</color>
 
-    <!-- Primary Accent (Emerald / Forest Green - NO BLUE) -->
+    <!-- Primary Accent (Deep Emerald - NO BLUE) -->
     <color name="accent_primary">#16A34A</color>
     <color name="accent_primary_dark">#15803D</color>
     <color name="accent_container">#DCFCE7</color>
+
+    <!-- Supporting Accent (Warm Amber / Gold - NO BLUE) -->
+    <color name="accent_secondary">#D97706</color>
+    <color name="accent_secondary_dark">#B45309</color>
 
     <!-- Semantic Accents (Green, Red, Amber - NO BLUE) -->
     <color name="call_green">#16A34A</color>
@@ -33,7 +39,7 @@
     <!-- Neutral Pure Colors -->
     <color name="white">#FFFFFF</color>
     <color name="black">#000000</color>
-    <color name="charcoal_dark">#191C1B</color>
-    <color name="charcoal_nav">#282D2A</color>
+    <color name="charcoal_dark">#1C1917</color>
+    <color name="charcoal_nav">#292524</color>
     <color name="charcoal_light">#44403C</color>
 </resources>

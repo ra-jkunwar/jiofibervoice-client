@@ -86,5 +86,5 @@
         android:src="@drawable/ic_phone_call"
         android:tint="@color/call_green"
         android:contentDescription="Call"
-        android:background="@drawable/bg_action_pill" />
+        android:background="@drawable/bg_circle_button" />
 </LinearLayout>

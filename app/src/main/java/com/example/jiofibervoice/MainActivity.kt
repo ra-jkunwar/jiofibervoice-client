@@ -382,7 +382,7 @@ class MainActivity : AppCompatActivity() {
         // Highlight selected nav tab with pill and accent colors
         val activePillRes = R.drawable.bg_nav_pill
         val activeColor = getColor(R.color.call_green)
-        val mutedColor = getColor(R.color.text_muted)
+        val mutedColor = getColor(R.color.text_secondary)
 
         pillNavDialer.setBackgroundResource(if (tabIndex == 0) activePillRes else 0)
         pillNavRecents.setBackgroundResource(if (tabIndex == 1) activePillRes else 0)
@@ -1040,6 +1040,10 @@ class MainActivity : AppCompatActivity() {
         )
 
         if (isCallActive) {
+            viewStatusDot.setBackgroundResource(R.drawable.bg_status_dot_green)
+            topStatusBadge.text = "In call"
+            topStatusBadge.setTextColor(getColor(R.color.call_green))
+
             viewInCall.visibility = View.VISIBLE
             viewDialer.visibility = View.GONE
             viewRecents.visibility = View.GONE
