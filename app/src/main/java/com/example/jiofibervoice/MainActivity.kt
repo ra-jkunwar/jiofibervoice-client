@@ -84,6 +84,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var dialNumberEdit: EditText
     private lateinit var dialerNameHint: TextView
     private lateinit var dialerAddToContacts: TextView
+    private lateinit var dialerMatchesListView: ListView
     private lateinit var btnBackspace: ImageView
     private lateinit var btnCall: ImageButton
 
@@ -251,6 +252,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        callController.setExplicitlyStopped(false)
+        if (callController.registrationState.value != SipEngine.RegistrationState.REGISTERED) {
+            callController.attemptAutoReconnect()
+        }
         mainHandler.post(uiRefreshRunnable)
         refreshRecentsList()
         refreshContactsList()
@@ -300,6 +305,7 @@ class MainActivity : AppCompatActivity() {
         dialNumberEdit = findViewById(R.id.dialNumberEdit)
         dialerNameHint = findViewById(R.id.dialerNameHint)
         dialerAddToContacts = findViewById(R.id.dialerAddToContacts)
+        dialerMatchesListView = findViewById(R.id.dialerMatchesListView)
         btnBackspace = findViewById(R.id.btnBackspace)
         btnCall = findViewById(R.id.btnCall)
 
@@ -590,16 +596,21 @@ class MainActivity : AppCompatActivity() {
                 val num = s?.toString()?.trim() ?: ""
                 btnBackspace.visibility = if (num.isNotEmpty()) View.VISIBLE else View.INVISIBLE
                 dialerAddToContacts.visibility = if (num.isNotEmpty()) View.VISIBLE else View.GONE
-
-                if (num.isNotEmpty()) {
-                    val contactName = callController.contacts.resolveContactName(num)
-                    dialerNameHint.text = contactName ?: "Prefix with 0 or +91 for mobile"
-                } else {
-                    dialerNameHint.text = ""
-                }
+                updateDialerMatches(num)
             }
             override fun afterTextChanged(s: Editable?) = Unit
         })
+
+        dialerNameHint.setOnClickListener {
+            val num = dialNumberEdit.text.toString().trim()
+            if (num.isNotEmpty() && currentDialerMatches.isNotEmpty()) {
+                val selected = currentDialerMatches.first()
+                dialNumberEdit.setText(selected.number)
+                dialNumberEdit.setSelection(dialNumberEdit.text.length)
+                dialerNameHint.text = selected.name
+                dialerMatchesListView.visibility = View.GONE
+            }
+        }
 
         dialerAddToContacts.setOnClickListener {
             val num = dialNumberEdit.text.toString().trim()
@@ -628,6 +639,123 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    private var currentDialerMatches = listOf<ContactItem>()
+    private var cachedContactsList = listOf<ContactItem>()
+
+    private fun updateDialerMatches(num: String) {
+        val digits = num.replace(Regex("""[^\d]"""), "")
+        if (digits.isEmpty()) {
+            dialerMatchesListView.visibility = View.GONE
+            dialerNameHint.text = ""
+            currentDialerMatches = emptyList()
+            return
+        }
+
+        if (cachedContactsList.isEmpty() && callController.contacts.hasContactsPermission()) {
+            cachedContactsList = callController.contacts.getContacts("")
+        }
+
+        val matches = cachedContactsList.filter { contact ->
+            val contactDigits = contact.number.replace(Regex("""[^\d]"""), "")
+            contactDigits.contains(digits) || matchesT9(contact.name, digits)
+        }.take(8)
+
+        currentDialerMatches = matches
+
+        if (matches.isNotEmpty()) {
+            dialerMatchesListView.visibility = View.VISIBLE
+            val first = matches.first()
+            dialerNameHint.text = if (matches.size == 1) {
+                "${first.name} (tap to select)"
+            } else {
+                "${first.name} (+${matches.size - 1} more - tap to pick)"
+            }
+
+            val adapter = object : ArrayAdapter<ContactItem>(this, R.layout.item_contact, matches) {
+                override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                    val view = convertView ?: LayoutInflater.from(context).inflate(R.layout.item_contact, parent, false)
+                    val item = getItem(position) ?: return view
+
+                    val avatarText = view.findViewById<TextView>(R.id.contactAvatarText)
+                    val avatarImage = view.findViewById<ImageView>(R.id.contactAvatarImage)
+                    val name = view.findViewById<TextView>(R.id.contactNameText)
+                    val number = view.findViewById<TextView>(R.id.contactNumberText)
+                    val callBtn = view.findViewById<ImageView>(R.id.contactCallBtn)
+
+                    if (!item.photoUri.isNullOrBlank()) {
+                        try {
+                            avatarImage.setImageURI(Uri.parse(item.photoUri))
+                            avatarImage.visibility = View.VISIBLE
+                            avatarText.visibility = View.GONE
+                        } catch (_: Exception) {
+                            avatarText.text = AvatarHelper.getInitials(item.name)
+                            avatarText.background = AvatarHelper.createAvatarDrawable(item.name)
+                            avatarImage.visibility = View.GONE
+                            avatarText.visibility = View.VISIBLE
+                        }
+                    } else {
+                        avatarText.text = AvatarHelper.getInitials(item.name)
+                        avatarText.background = AvatarHelper.createAvatarDrawable(item.name)
+                        avatarImage.visibility = View.GONE
+                        avatarText.visibility = View.VISIBLE
+                    }
+
+                    name.text = item.name
+                    number.text = item.number
+
+                    view.setOnClickListener {
+                        dialNumberEdit.setText(item.number)
+                        dialNumberEdit.setSelection(dialNumberEdit.text.length)
+                        dialerNameHint.text = item.name
+                        dialerMatchesListView.visibility = View.GONE
+                    }
+
+                    callBtn.setOnClickListener {
+                        dialNumberEdit.setText(item.number)
+                        performWithMicPermission {
+                            callController.startCall(item.number)
+                            switchTab(0)
+                        }
+                    }
+
+                    return view
+                }
+            }
+            dialerMatchesListView.adapter = adapter
+        } else {
+            dialerMatchesListView.visibility = View.GONE
+            val resolved = callController.contacts.resolveContactName(num)
+            dialerNameHint.text = resolved ?: "Prefix with 0 or +91 for mobile"
+        }
+    }
+
+    private fun matchesT9(name: String, digits: String): Boolean {
+        if (name.isBlank() || digits.isBlank()) return false
+        val t9Map = mapOf(
+            '2' to "abc",
+            '3' to "def",
+            '4' to "ghi",
+            '5' to "jkl",
+            '6' to "mno",
+            '7' to "pqrs",
+            '8' to "tuv",
+            '9' to "wxyz",
+            '0' to "0+",
+            '1' to "1"
+        )
+        val nameDigits = buildString {
+            for (ch in name.lowercase(Locale.ROOT)) {
+                val digit = t9Map.entries.firstOrNull { it.value.contains(ch) }?.key
+                if (digit != null) {
+                    append(digit)
+                } else if (ch.isWhitespace()) {
+                    append(' ')
+                }
+            }
+        }
+        return nameDigits.contains(digits) || nameDigits.split(' ').any { it.startsWith(digits) }
     }
 
     private fun appendDialDigit(digit: String) {
@@ -749,6 +877,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshContactsList(query: String = "") {
         val contacts = callController.contacts.getContacts(query)
+        if (query.isEmpty()) {
+            cachedContactsList = contacts
+        }
         if (contacts.isEmpty()) {
             layoutContactsEmpty.visibility = View.VISIBLE
             contactsEmptyText.text = if (callController.contacts.hasContactsPermission()) {
@@ -926,6 +1057,7 @@ class MainActivity : AppCompatActivity() {
         btnReconnectService.setOnClickListener {
             val cfg = SipConfig.loadFromPrefs(this)
             if (cfg != null) {
+                callController.setExplicitlyStopped(false)
                 callController.activeProvider.start()
                 Toast.makeText(this, "Reconnecting...", Toast.LENGTH_SHORT).show()
             } else {
@@ -938,6 +1070,7 @@ class MainActivity : AppCompatActivity() {
                 .setTitle("Clear Account")
                 .setMessage("Remove stored voice credentials?")
                 .setPositiveButton("Clear") { _, _ ->
+                    callController.setExplicitlyStopped(true)
                     SipConfig.clearPrefs(this)
                     gatewayClient?.cookie = null
                     callController.sipEngine.stop()
@@ -1454,7 +1587,8 @@ class MainActivity : AppCompatActivity() {
         val permissions = mutableListOf(
             Manifest.permission.RECORD_AUDIO,
             Manifest.permission.ACCESS_NETWORK_STATE,
-            Manifest.permission.READ_CONTACTS
+            Manifest.permission.READ_CONTACTS,
+            Manifest.permission.READ_CALL_LOG
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             permissions.add(Manifest.permission.POST_NOTIFICATIONS)
@@ -1480,6 +1614,7 @@ class MainActivity : AppCompatActivity() {
             pendingMicAction = null
         }
         refreshContactsList()
+        refreshRecentsList()
     }
 
     private fun findGateway(): String? {

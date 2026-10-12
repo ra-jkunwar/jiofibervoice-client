@@ -93,11 +93,20 @@
                 android:paddingEnd="20dp"
                 android:visibility="visible">
 
-                <!-- Flexible Top Spacer -->
-                <View
+                <!-- Top Area: Flexible Spacer & Matched Contacts Selection View -->
+                <FrameLayout
                     android:layout_width="match_parent"
                     android:layout_height="0dp"
-                    android:layout_weight="1" />
+                    android:layout_weight="1">
+
+                    <ListView
+                        android:id="@+id/dialerMatchesListView"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:divider="@color/surface_divider"
+                        android:dividerHeight="1dp"
+                        android:visibility="gone" />
+                </FrameLayout>
 
                 <!-- Matched Contact Name Hint & Add to Contacts -->
                 <LinearLayout
@@ -115,7 +124,12 @@
                         android:text=""
                         android:textColor="@color/accent_primary"
                         android:textSize="14sp"
-                        android:textStyle="bold" />
+                        android:textStyle="bold"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:background="?android:attr/selectableItemBackground"
+                        android:paddingStart="6dp"
+                        android:paddingEnd="6dp" />
 
                     <TextView
                         android:id="@+id/dialerAddToContacts"

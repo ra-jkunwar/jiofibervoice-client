@@ -1,52 +1,52 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Modern Material Phone Palette - Light Theme -->
+    <!-- Premium Porcelain Silk & Deep Slate Palette - Light Theme -->
     <!-- Surfaces & Neutrals -->
-    <color name="bg_main">#FFFFFF</color>
-    <color name="header_bg">#FFFFFF</color>
+    <color name="bg_main">#F8FAFC</color>
+    <color name="header_bg">#F8FAFC</color>
     <color name="surface_card">#FFFFFF</color>
-    <color name="surface_card_subtle">#F8F9FA</color>
-    <color name="surface_button">#F1F3F4</color>
-    <color name="surface_button_pressed">#E8EAED</color>
-    <color name="surface_stroke">#E0E0E0</color>
-    <color name="surface_divider">#EEEEEE</color>
+    <color name="surface_card_subtle">#F1F5F9</color>
+    <color name="surface_button">#EDF2F7</color>
+    <color name="surface_button_pressed">#E2E8F0</color>
+    <color name="surface_stroke">#CBD5E1</color>
+    <color name="surface_divider">#E2E8F0</color>
     <color name="nav_bg">#FFFFFF</color>
-    <color name="nav_pill_active">#E8F5E9</color>
+    <color name="nav_pill_active">#ECFDF5</color>
 
     <!-- Typography -->
-    <color name="text_primary">#202124</color>
-    <color name="text_secondary">#5F6368</color>
-    <color name="text_muted">#80868B</color>
+    <color name="text_primary">#0F172A</color>
+    <color name="text_secondary">#475569</color>
+    <color name="text_muted">#94A3B8</color>
     <color name="text_on_accent">#FFFFFF</color>
 
-    <!-- Primary Accent (Vibrant Material Green) -->
-    <color name="accent_primary">#2E7D32</color>
-    <color name="accent_primary_dark">#1B5E20</color>
-    <color name="accent_container">#E8F5E9</color>
+    <!-- Primary Accent (Deep Emerald Jade) -->
+    <color name="accent_primary">#059669</color>
+    <color name="accent_primary_dark">#047857</color>
+    <color name="accent_container">#D1FAE5</color>
 
-    <!-- Supporting Accent -->
-    <color name="accent_secondary">#5F6368</color>
-    <color name="accent_secondary_dark">#3C4043</color>
+    <!-- Supporting Accent (Cobalt Slate) -->
+    <color name="accent_secondary">#0284C7</color>
+    <color name="accent_secondary_dark">#0369A1</color>
 
     <!-- Semantic Phone Action Colors -->
-    <color name="call_green">#2E7D32</color>
-    <color name="call_green_dark">#1B5E20</color>
-    <color name="hangup_red">#D93025</color>
-    <color name="hangup_red_dark">#B3261E</color>
-    <color name="warning_amber">#F29900</color>
-    <color name="warning_amber_dark">#C47A00</color>
+    <color name="call_green">#059669</color>
+    <color name="call_green_dark">#047857</color>
+    <color name="hangup_red">#E11D48</color>
+    <color name="hangup_red_dark">#BE123C</color>
+    <color name="warning_amber">#D97706</color>
+    <color name="warning_amber_dark">#B45309</color>
 
     <!-- In-Call Immersive Dark Theme Surfaces -->
-    <color name="in_call_bg">#121413</color>
-    <color name="in_call_surface">#242926</color>
-    <color name="in_call_surface_pressed">#313834</color>
+    <color name="in_call_bg">#070A0F</color>
+    <color name="in_call_surface">#162030</color>
+    <color name="in_call_surface_pressed">#243248</color>
     <color name="in_call_text_primary">#FFFFFF</color>
-    <color name="in_call_text_secondary">#9AA0A6</color>
+    <color name="in_call_text_secondary">#94A3B8</color>
 
     <!-- Pure Colors -->
     <color name="white">#FFFFFF</color>
     <color name="black">#000000</color>
-    <color name="charcoal_dark">#121212</color>
-    <color name="charcoal_nav">#1E1E1E</color>
-    <color name="charcoal_light">#2D2D2D</color>
+    <color name="charcoal_dark">#0A0D14</color>
+    <color name="charcoal_nav">#0F1522</color>
+    <color name="charcoal_light">#17202F</color>
 </resources>
