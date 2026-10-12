@@ -1119,17 +1119,17 @@ class MainActivity : AppCompatActivity() {
         btnInCallMute.setOnClickListener {
             val muted = callController.toggleMute()
             textInCallMute.text = if (muted) "Unmute" else "Mute"
-            btnInCallMute.setBackgroundResource(if (muted) R.drawable.bg_call_button else R.drawable.bg_action_pill)
-            textInCallMute.setTextColor(getColor(if (muted) R.color.white else R.color.text_primary))
-            iconInCallMute.setColorFilter(getColor(if (muted) R.color.white else R.color.text_primary))
+            (btnInCallMute as? ViewGroup)?.getChildAt(0)?.setBackgroundResource(if (muted) R.drawable.bg_in_call_control_active else R.drawable.bg_in_call_control)
+            textInCallMute.setTextColor(getColor(if (muted) R.color.white else R.color.in_call_text_secondary))
+            iconInCallMute.setColorFilter(getColor(if (muted) R.color.black else R.color.white))
         }
 
         btnInCallSpeaker.setOnClickListener {
             val speaker = callController.toggleSpeaker()
             textInCallSpeaker.text = if (speaker) "Earpiece" else "Speaker"
-            btnInCallSpeaker.setBackgroundResource(if (speaker) R.drawable.bg_call_button else R.drawable.bg_action_pill)
-            textInCallSpeaker.setTextColor(getColor(if (speaker) R.color.white else R.color.text_primary))
-            iconInCallSpeaker.setColorFilter(getColor(if (speaker) R.color.white else R.color.text_primary))
+            (btnInCallSpeaker as? ViewGroup)?.getChildAt(0)?.setBackgroundResource(if (speaker) R.drawable.bg_in_call_control_active else R.drawable.bg_in_call_control)
+            textInCallSpeaker.setTextColor(getColor(if (speaker) R.color.white else R.color.in_call_text_secondary))
+            iconInCallSpeaker.setColorFilter(getColor(if (speaker) R.color.black else R.color.white))
         }
 
         btnInCallBluetooth.setOnClickListener {
@@ -1137,16 +1137,17 @@ class MainActivity : AppCompatActivity() {
             val turnOnBt = route != AudioRoute.BLUETOOTH
             callController.audioManagerHelper.setBluetooth(turnOnBt)
             val isBt = callController.audioManagerHelper.currentRoute == AudioRoute.BLUETOOTH
-            btnInCallBluetooth.setBackgroundResource(if (isBt) R.drawable.bg_call_button else R.drawable.bg_action_pill)
-            textInCallBluetooth.setTextColor(getColor(if (isBt) R.color.white else R.color.text_primary))
-            iconInCallBluetooth.setColorFilter(getColor(if (isBt) R.color.white else R.color.text_primary))
+            (btnInCallBluetooth as? ViewGroup)?.getChildAt(0)?.setBackgroundResource(if (isBt) R.drawable.bg_in_call_control_active else R.drawable.bg_in_call_control)
+            textInCallBluetooth.setTextColor(getColor(if (isBt) R.color.white else R.color.in_call_text_secondary))
+            iconInCallBluetooth.setColorFilter(getColor(if (isBt) R.color.black else R.color.white))
         }
 
         btnInCallHold.setOnClickListener {
             val held = callController.toggleHold()
             textInCallHold.text = if (held) "Unhold" else "Hold"
-            btnInCallHold.setBackgroundResource(if (held) R.drawable.bg_call_button else R.drawable.bg_action_pill)
-            textInCallHold.setTextColor(getColor(if (held) R.color.white else R.color.text_primary))
+            (btnInCallHold as? ViewGroup)?.getChildAt(0)?.setBackgroundResource(if (held) R.drawable.bg_in_call_control_active else R.drawable.bg_in_call_control)
+            textInCallHold.setTextColor(getColor(if (held) R.color.white else R.color.in_call_text_secondary))
+            findViewById<ImageView>(R.id.iconInCallHold)?.setColorFilter(getColor(if (held) R.color.black else R.color.white))
         }
 
         btnInCallKeypad.setOnClickListener {
@@ -1292,6 +1293,29 @@ class MainActivity : AppCompatActivity() {
             val diag = callController.rtpDiagnostics.value
             val align = if (diag.isOctetAligned) "Octet-Aligned" else "Bandwidth-Efficient"
             inCallCodecBadge.text = "${diag.currentCodec} ${diag.sampleRate / 1000}kHz • $align"
+
+            val isMuted = callController.isMuted.value
+            (btnInCallMute as? ViewGroup)?.getChildAt(0)?.setBackgroundResource(if (isMuted) R.drawable.bg_in_call_control_active else R.drawable.bg_in_call_control)
+            textInCallMute.text = if (isMuted) "Unmute" else "Mute"
+            textInCallMute.setTextColor(getColor(if (isMuted) R.color.white else R.color.in_call_text_secondary))
+            iconInCallMute.setColorFilter(getColor(if (isMuted) R.color.black else R.color.white))
+
+            val isSpeaker = callController.isSpeakerOn.value
+            (btnInCallSpeaker as? ViewGroup)?.getChildAt(0)?.setBackgroundResource(if (isSpeaker) R.drawable.bg_in_call_control_active else R.drawable.bg_in_call_control)
+            textInCallSpeaker.text = if (isSpeaker) "Earpiece" else "Speaker"
+            textInCallSpeaker.setTextColor(getColor(if (isSpeaker) R.color.white else R.color.in_call_text_secondary))
+            iconInCallSpeaker.setColorFilter(getColor(if (isSpeaker) R.color.black else R.color.white))
+
+            val isBt = callController.audioManagerHelper.currentRoute == AudioRoute.BLUETOOTH
+            (btnInCallBluetooth as? ViewGroup)?.getChildAt(0)?.setBackgroundResource(if (isBt) R.drawable.bg_in_call_control_active else R.drawable.bg_in_call_control)
+            textInCallBluetooth.setTextColor(getColor(if (isBt) R.color.white else R.color.in_call_text_secondary))
+            iconInCallBluetooth.setColorFilter(getColor(if (isBt) R.color.black else R.color.white))
+
+            val isHeld = callController.isHeld.value
+            (btnInCallHold as? ViewGroup)?.getChildAt(0)?.setBackgroundResource(if (isHeld) R.drawable.bg_in_call_control_active else R.drawable.bg_in_call_control)
+            textInCallHold.text = if (isHeld) "Unhold" else "Hold"
+            textInCallHold.setTextColor(getColor(if (isHeld) R.color.white else R.color.in_call_text_secondary))
+            findViewById<ImageView>(R.id.iconInCallHold)?.setColorFilter(getColor(if (isHeld) R.color.black else R.color.white))
         } else {
             viewInCall.visibility = View.GONE
             if (incomingCallCard.visibility == View.VISIBLE && callState != SipEngine.CallState.RINGING) {

@@ -1,45 +1,52 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Strict Zero-Blue Palette - Light Mode (Warm Ivory & Deep Emerald) -->
+    <!-- Modern Material Phone Palette - Light Theme -->
     <!-- Surfaces & Neutrals -->
-    <color name="bg_main">#F7F4EE</color>
-    <color name="header_bg">#F7F4EE</color>
+    <color name="bg_main">#FFFFFF</color>
+    <color name="header_bg">#FFFFFF</color>
     <color name="surface_card">#FFFFFF</color>
-    <color name="surface_card_subtle">#F1EEE8</color>
-    <color name="surface_button">#EEEAE2</color>
-    <color name="surface_button_pressed">#E3DFD6</color>
-    <color name="surface_stroke">#DDD9D0</color>
-    <color name="surface_divider">#DDD9D0</color>
-    <color name="nav_bg">#F7F4EE</color>
-    <color name="nav_pill_active">#E5F5EC</color>
+    <color name="surface_card_subtle">#F8F9FA</color>
+    <color name="surface_button">#F1F3F4</color>
+    <color name="surface_button_pressed">#E8EAED</color>
+    <color name="surface_stroke">#E0E0E0</color>
+    <color name="surface_divider">#EEEEEE</color>
+    <color name="nav_bg">#FFFFFF</color>
+    <color name="nav_pill_active">#E8F5E9</color>
 
     <!-- Typography -->
-    <color name="text_primary">#181A19</color>
-    <color name="text_secondary">#6B6F6B</color>
-    <color name="text_muted">#9B9E9B</color>
+    <color name="text_primary">#202124</color>
+    <color name="text_secondary">#5F6368</color>
+    <color name="text_muted">#80868B</color>
     <color name="text_on_accent">#FFFFFF</color>
 
-    <!-- Primary Accent (Emerald - NO BLUE) -->
-    <color name="accent_primary">#20B26B</color>
-    <color name="accent_primary_dark">#173E2B</color>
-    <color name="accent_container">#E5F5EC</color>
+    <!-- Primary Accent (Vibrant Material Green) -->
+    <color name="accent_primary">#2E7D32</color>
+    <color name="accent_primary_dark">#1B5E20</color>
+    <color name="accent_container">#E8F5E9</color>
 
-    <!-- Supporting Accent (Restrained Terracotta - NO BLUE) -->
-    <color name="accent_secondary">#A66B55</color>
-    <color name="accent_secondary_dark">#8C5542</color>
+    <!-- Supporting Accent -->
+    <color name="accent_secondary">#5F6368</color>
+    <color name="accent_secondary_dark">#3C4043</color>
 
-    <!-- Semantic Accents (Green, Red, Amber - NO BLUE) -->
-    <color name="call_green">#20B26B</color>
-    <color name="call_green_dark">#173E2B</color>
-    <color name="hangup_red">#D94A45</color>
-    <color name="hangup_red_dark">#B33834</color>
-    <color name="warning_amber">#D08A2C</color>
-    <color name="warning_amber_dark">#AA6D1E</color>
+    <!-- Semantic Phone Action Colors -->
+    <color name="call_green">#2E7D32</color>
+    <color name="call_green_dark">#1B5E20</color>
+    <color name="hangup_red">#D93025</color>
+    <color name="hangup_red_dark">#B3261E</color>
+    <color name="warning_amber">#F29900</color>
+    <color name="warning_amber_dark">#C47A00</color>
 
-    <!-- Neutral Pure Colors -->
+    <!-- In-Call Immersive Dark Theme Surfaces -->
+    <color name="in_call_bg">#121413</color>
+    <color name="in_call_surface">#242926</color>
+    <color name="in_call_surface_pressed">#313834</color>
+    <color name="in_call_text_primary">#FFFFFF</color>
+    <color name="in_call_text_secondary">#9AA0A6</color>
+
+    <!-- Pure Colors -->
     <color name="white">#FFFFFF</color>
     <color name="black">#000000</color>
-    <color name="charcoal_dark">#181A19</color>
-    <color name="charcoal_nav">#252927</color>
-    <color name="charcoal_light">#44403C</color>
+    <color name="charcoal_dark">#121212</color>
+    <color name="charcoal_nav">#1E1E1E</color>
+    <color name="charcoal_light">#2D2D2D</color>
 </resources>
