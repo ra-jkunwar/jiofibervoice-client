@@ -208,7 +208,6 @@ class SipEngine(private val context: Context) {
             }
 
             if (isRunning.get()) {
-                stopConnection()
                 postRegState(RegistrationState.UNREGISTERED, "Connection disconnected")
             }
         }, "SipReaderThread").apply { start() }
@@ -951,13 +950,7 @@ class SipEngine(private val context: Context) {
                                 out.write("\r\n\r\n".toByteArray(Charsets.US_ASCII))
                                 out.flush()
                             }
-                        } catch (e: Exception) {
-                            if (isRunning.get()) {
-                                log("Keepalive write failed (${e.message}), resetting connection")
-                                stopConnection()
-                                postRegState(RegistrationState.UNREGISTERED, "Keepalive ping failed: ${e.message}")
-                            }
-                        }
+                        } catch (_: Exception) {}
                     }.start()
                     mainHandler.postDelayed(this, 25000L)
                 }

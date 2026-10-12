@@ -252,14 +252,21 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        callController.setExplicitlyStopped(false)
-        if (callController.registrationState.value != SipEngine.RegistrationState.REGISTERED) {
-            callController.attemptAutoReconnect()
-        }
         mainHandler.post(uiRefreshRunnable)
         refreshRecentsList()
         refreshContactsList()
         refreshStoredAccountSummary()
+
+        // If resuming after being offline in the background, reconnect cleanly
+        val timeSinceStart = System.currentTimeMillis() - lastServiceStartTimeMs
+        if (timeSinceStart > 5000L && 
+            (callController.registrationState.value == SipEngine.RegistrationState.UNREGISTERED || 
+             callController.registrationState.value == SipEngine.RegistrationState.FAILED)) {
+            val cfg = SipConfig.loadFromPrefs(this)
+            if (cfg != null) {
+                ensureServiceStarted()
+            }
+        }
     }
 
     override fun onPause() {
@@ -480,6 +487,18 @@ class MainActivity : AppCompatActivity() {
         navRecentsBtn.setOnClickListener { switchTab(1) }
         navContactsBtn.setOnClickListener { switchTab(2) }
         navSettingsBtn.setOnClickListener { switchTab(3) }
+
+        findViewById<View>(R.id.layoutStatusContainer)?.setOnClickListener {
+            val cfg = SipConfig.loadFromPrefs(this)
+            if (cfg != null) {
+                Toast.makeText(this, "Reconnecting voice service...", Toast.LENGTH_SHORT).show()
+                ensureServiceStarted()
+            } else {
+                Toast.makeText(this, "Please pair with Jio gateway in Settings", Toast.LENGTH_SHORT).show()
+                switchTab(3)
+            }
+        }
+
         switchTab(0)
     }
 
@@ -1057,8 +1076,7 @@ class MainActivity : AppCompatActivity() {
         btnReconnectService.setOnClickListener {
             val cfg = SipConfig.loadFromPrefs(this)
             if (cfg != null) {
-                callController.setExplicitlyStopped(false)
-                callController.activeProvider.start()
+                ensureServiceStarted()
                 Toast.makeText(this, "Reconnecting...", Toast.LENGTH_SHORT).show()
             } else {
                 Toast.makeText(this, "No saved profile. Please pair below.", Toast.LENGTH_SHORT).show()
@@ -1070,7 +1088,6 @@ class MainActivity : AppCompatActivity() {
                 .setTitle("Clear Account")
                 .setMessage("Remove stored voice credentials?")
                 .setPositiveButton("Clear") { _, _ ->
-                    callController.setExplicitlyStopped(true)
                     SipConfig.clearPrefs(this)
                     gatewayClient?.cookie = null
                     callController.sipEngine.stop()
@@ -1565,7 +1582,10 @@ class MainActivity : AppCompatActivity() {
         updateProviderUi()
     }
 
+    private var lastServiceStartTimeMs = 0L
+
     private fun ensureServiceStarted() {
+        lastServiceStartTimeMs = System.currentTimeMillis()
         try {
             val serviceIntent = Intent(this, SipService::class.java).apply {
                 action = SipService.ACTION_START

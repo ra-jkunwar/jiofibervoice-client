@@ -3,8 +3,6 @@ package com.example.jiofibervoice
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.ConnectivityManager
-import android.net.Network
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -64,70 +62,6 @@ class CallController private constructor(private val appContext: Context) : Voic
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var callStartTimeMs = 0L
-
-    private val connectivityManager = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-    private var reconnectAttempt = 0
-    private var isExplicitlyStopped = false
-
-    private val reconnectRunnable = Runnable {
-        attemptAutoReconnect()
-    }
-
-    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) {
-            onLog("[Network] Network connection established, checking voice service...")
-            mainHandler.post {
-                if (_registrationState.value != SipEngine.RegistrationState.REGISTERED && !isExplicitlyStopped) {
-                    reconnectAttempt = 0
-                    scheduleReconnect(1000L)
-                }
-            }
-        }
-
-        override fun onLost(network: Network) {
-            onLog("[Network] Network connection lost")
-        }
-    }
-
-    init {
-        try {
-            connectivityManager?.registerDefaultNetworkCallback(networkCallback)
-        } catch (e: Exception) {
-            Log.w("CallController", "Failed to register network callback: ${e.message}")
-        }
-    }
-
-    fun scheduleReconnect(delayMs: Long = 2000L) {
-        if (isExplicitlyStopped || _callState.value != SipEngine.CallState.IDLE) return
-        mainHandler.removeCallbacks(reconnectRunnable)
-        mainHandler.postDelayed(reconnectRunnable, delayMs)
-    }
-
-    fun cancelReconnect() {
-        mainHandler.removeCallbacks(reconnectRunnable)
-    }
-
-    fun attemptAutoReconnect() {
-        if (isExplicitlyStopped || _callState.value != SipEngine.CallState.IDLE) return
-        if (_registrationState.value == SipEngine.RegistrationState.REGISTERED) return
-
-        val jioCfg = SipConfig.loadFromPrefs(appContext)
-        val genericCfg = GenericSipConfig.loadFromPrefs(appContext)
-        val isConfigured = (activeProvider.type == ProviderType.JIO_FIBER && jioCfg != null) ||
-                           (activeProvider.type == ProviderType.GENERIC_SIP && genericCfg != null && genericCfg.server.isNotBlank())
-
-        if (isConfigured) {
-            onLog("[AutoReconnect] Reconnecting ${activeProvider.displayName} (attempt #${reconnectAttempt + 1})...")
-            activeProvider.start()
-        }
-    }
-
-    fun setExplicitlyStopped(stopped: Boolean) {
-        isExplicitlyStopped = stopped
-        if (stopped) {
-            cancelReconnect()
-        }
-    }
 
     // Observable StateFlows
     private val _callState = MutableStateFlow(SipEngine.CallState.IDLE)
@@ -313,26 +247,6 @@ class CallController private constructor(private val appContext: Context) : Voic
     override fun onRegistrationStateChanged(state: SipEngine.RegistrationState, message: String) {
         mainHandler.post {
             _registrationState.value = state
-            when (state) {
-                SipEngine.RegistrationState.REGISTERED -> {
-                    reconnectAttempt = 0
-                    cancelReconnect()
-                }
-                SipEngine.RegistrationState.UNREGISTERED,
-                SipEngine.RegistrationState.FAILED -> {
-                    if (!isExplicitlyStopped && _callState.value == SipEngine.CallState.IDLE) {
-                        val backoffMs = when (reconnectAttempt) {
-                            0 -> 2500L
-                            1 -> 5000L
-                            2 -> 10000L
-                            else -> 20000L
-                        }
-                        reconnectAttempt++
-                        scheduleReconnect(backoffMs)
-                    }
-                }
-                else -> {}
-            }
         }
     }
 
