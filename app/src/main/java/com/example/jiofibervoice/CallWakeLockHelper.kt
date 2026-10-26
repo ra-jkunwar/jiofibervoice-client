@@ -21,6 +21,66 @@ class CallWakeLockHelper(private val context: Context) {
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    private var serviceWakeLock: PowerManager.WakeLock? = null
+    private var serviceWifiLock: WifiManager.WifiLock? = null
+
+    @Synchronized
+    fun acquireBackgroundServiceLocks() {
+        try {
+            if (serviceWakeLock == null) {
+                serviceWakeLock = powerManager?.newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK,
+                    "VoiceDialer:ServiceWakeLock"
+                )?.apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (serviceWakeLock?.isHeld == false) {
+                serviceWakeLock?.acquire()
+                Log.d(TAG, "Acquired PARTIAL_WAKE_LOCK for background service")
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Error acquiring background service wake lock: ${e.message}")
+        }
+
+        try {
+            if (serviceWifiLock == null) {
+                serviceWifiLock = wifiManager?.createWifiLock(
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF,
+                    "VoiceDialer:ServiceWifiLock"
+                )?.apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (serviceWifiLock?.isHeld == false) {
+                serviceWifiLock?.acquire()
+                Log.d(TAG, "Acquired WIFI_MODE_FULL_HIGH_PERF for background service")
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Error acquiring background service wifi lock: ${e.message}")
+        }
+    }
+
+    @Synchronized
+    fun releaseBackgroundServiceLocks() {
+        try {
+            if (serviceWakeLock?.isHeld == true) {
+                serviceWakeLock?.release()
+                Log.d(TAG, "Released background service wake lock")
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Error releasing background service wake lock: ${e.message}")
+        }
+
+        try {
+            if (serviceWifiLock?.isHeld == true) {
+                serviceWifiLock?.release()
+                Log.d(TAG, "Released background service wifi lock")
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Error releasing background service wifi lock: ${e.message}")
+        }
+    }
 
     @Synchronized
     fun acquireLocks() {

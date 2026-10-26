@@ -77,6 +77,15 @@ data class SipMessage(
     val contact: String?
         get() = header("Contact") ?: header("m")
 
+    val recordRoute: String?
+        get() = header("Record-Route")
+
+    val recordRouteList: List<String>
+        get() {
+            val rr = recordRoute ?: return emptyList()
+            return rr.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+        }
+
     val contentType: String?
         get() = header("Content-Type") ?: header("c")
 
@@ -96,11 +105,24 @@ data class SipMessage(
             return match?.groupValues?.get(1)?.toIntOrNull()
         }
 
-    val sdpAudioPayload: Int?
+    val sdpAudioPayloads: List<Int>
         get() {
             val match = Regex("""m=audio\s+\d+\s+RTP/(?:AVP|SAVP)\s+([0-9\s]+)""", RegexOption.IGNORE_CASE).find(body)
-            val firstPayload = match?.groupValues?.get(1)?.trim()?.split(Regex("""\s+"""))?.firstOrNull()
-            return firstPayload?.toIntOrNull()
+            val line = match?.groupValues?.get(1)?.trim() ?: return emptyList()
+            return line.split(Regex("""\s+""")).mapNotNull { it.toIntOrNull() }
+        }
+
+    val sdpAudioPayload: Int?
+        get() {
+            // Returns the first supported audio payload (excluding DTMF/telephone-event payloads)
+            return sdpAudioPayloads.firstOrNull { it !in listOf(101, 121, 122) }
+        }
+
+    val sdpDtmfPayload: Int?
+        get() {
+            val match = Regex("""a=rtpmap:(\d+)\s+telephone-event/""", RegexOption.IGNORE_CASE).find(body)
+            return match?.groupValues?.get(1)?.toIntOrNull()
+                ?: sdpAudioPayloads.firstOrNull { it in listOf(101, 121, 122) }
         }
 
     fun isPayloadOctetAligned(payload: Int): Boolean {
@@ -150,7 +172,10 @@ data class SipMessage(
 
     companion object {
         fun parse(raw: String): SipMessage {
-            val parts = raw.split("\r\n\r\n", limit = 2)
+            val cleanRaw = raw.trimStart('\r', '\n', ' ', '\t')
+            if (cleanRaw.isEmpty()) return SipMessage("", emptyMap(), "")
+
+            val parts = cleanRaw.split("\r\n\r\n", limit = 2)
             val headerPart = parts[0]
             val body = if (parts.size > 1) parts[1] else ""
 
@@ -171,7 +196,12 @@ data class SipMessage(
                     if (idx > 0) {
                         val name = line.substring(0, idx).trim().lowercase(Locale.ROOT)
                         val value = line.substring(idx + 1).trim()
-                        headers[name] = value
+                        if (headers.containsKey(name)) {
+                            // Multiple headers of same name combined per RFC 3261 Section 7.3
+                            headers[name] = headers[name] + ", " + value
+                        } else {
+                            headers[name] = value
+                        }
                         currentHeader = name
                     }
                 }

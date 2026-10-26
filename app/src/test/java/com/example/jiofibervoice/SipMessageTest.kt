@@ -104,4 +104,57 @@ class SipMessageTest {
         assertTrue(wire.contains("CSeq: 1 REGISTER\r\n"))
         assertTrue(wire.endsWith("\r\n\r\n"))
     }
+
+    @Test
+    fun testLeadingCrlfResilience() {
+        // RFC 3261 Section 7.5: CRLF keep-alives preceding a message must be ignored
+        val rawWithPings = "\r\n\r\nSIP/2.0 200 OK\r\n" +
+                "Via: SIP/2.0/TLS 192.168.29.15:5068;branch=z9hG4bKxyz\r\n" +
+                "From: <sip:+917672359689@mp.wln.ims.jio.com>;tag=from123\r\n" +
+                "To: <sip:+917672359689@mp.wln.ims.jio.com>;tag=to456\r\n" +
+                "Call-ID: cid-crlf-test\r\n" +
+                "CSeq: 1 REGISTER\r\n" +
+                "Content-Length: 0\r\n\r\n"
+
+        val msg = SipMessage.parse(rawWithPings)
+        assertTrue(msg.isResponse)
+        assertEquals(200, msg.statusCode)
+        assertEquals("cid-crlf-test", msg.callId)
+        assertEquals("REGISTER", msg.cseqMethod)
+    }
+
+    @Test
+    fun testRecordRouteExtraction() {
+        val raw = "SIP/2.0 200 OK\r\n" +
+                "Via: SIP/2.0/TLS 192.168.29.15:5068;branch=z9hG4bKxyz\r\n" +
+                "Record-Route: <sip:proxy1.jio.com;lr>\r\n" +
+                "Record-Route: <sip:proxy2.jio.com;lr>\r\n" +
+                "From: <sip:caller@jio.com>;tag=from123\r\n" +
+                "To: <sip:callee@jio.com>;tag=to456\r\n" +
+                "Call-ID: cid-rr-test\r\n" +
+                "CSeq: 1 INVITE\r\n" +
+                "Content-Length: 0\r\n\r\n"
+
+        val msg = SipMessage.parse(raw)
+        assertEquals(2, msg.recordRouteList.size)
+        assertEquals("<sip:proxy1.jio.com;lr>", msg.recordRouteList[0])
+        assertEquals("<sip:proxy2.jio.com;lr>", msg.recordRouteList[1])
+    }
+
+    @Test
+    fun testSdpPayloadsAndDtmf() {
+        val raw = "SIP/2.0 200 OK\r\n" +
+                "Content-Type: application/sdp\r\n" +
+                "Content-Length: 120\r\n\r\n" +
+                "v=0\r\n" +
+                "c=IN IP4 192.168.29.1\r\n" +
+                "m=audio 40000 RTP/AVP 126 125 8 122 101\r\n" +
+                "a=rtpmap:126 AMR-WB/16000\r\n" +
+                "a=rtpmap:122 telephone-event/16000\r\n"
+
+        val msg = SipMessage.parse(raw)
+        assertEquals(listOf(126, 125, 8, 122, 101), msg.sdpAudioPayloads)
+        assertEquals(126, msg.sdpAudioPayload)
+        assertEquals(122, msg.sdpDtmfPayload)
+    }
 }

@@ -78,10 +78,12 @@ class SipService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> {
+                callController.wakeLockHelper.acquireBackgroundServiceLocks()
                 startForegroundStatusNotification("Voice Dialer Ready", "Connecting to voice service...")
                 callController.activeProvider.start()
             }
             ACTION_STOP -> {
+                callController.wakeLockHelper.releaseBackgroundServiceLocks()
                 callController.endCall()
                 callController.activeProvider.stop()
                 stopRinging()
@@ -376,6 +378,7 @@ class SipService : Service() {
         super.onDestroy()
         isServiceRunning = false
         isMicrophoneFgsActive = false
+        callController.wakeLockHelper.releaseBackgroundServiceLocks()
         stopRinging()
         cancelCallNotification()
     }

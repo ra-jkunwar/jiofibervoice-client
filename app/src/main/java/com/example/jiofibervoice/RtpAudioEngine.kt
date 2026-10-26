@@ -59,6 +59,7 @@ class RtpAudioEngine(private val context: Context) {
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private var socket: DatagramSocket? = null
     private var recordThread: Thread? = null
+    private var recvThread: Thread? = null
     private var playThread: Thread? = null
     private val isRunning = AtomicBoolean(false)
 
@@ -87,6 +88,7 @@ class RtpAudioEngine(private val context: Context) {
     private var ssrc: Int = SecureRandom().nextInt()
     private var seqNum: Short = SecureRandom().nextInt().toShort()
     private var timestamp: Int = SecureRandom().nextInt()
+    private var sessionStartNs: Long = System.nanoTime()
 
     // Telemetry & Diagnostics
     private val txPackets = AtomicLong(0)
@@ -96,8 +98,31 @@ class RtpAudioEngine(private val context: Context) {
     private val packetLoss = AtomicLong(0)
     private val sequenceGaps = AtomicLong(0)
     private var lastRxSeq: Int = -1
-    private var lastTransit: Int = 0
+    private var lastTransit: Long = 0L
     private var jitterEst: Double = 0.0
+
+    private val jitterBuffer = RtpJitterBuffer(targetDepth = 3)
+
+    /**
+     * Pre-allocates and binds the local RTP UDP socket before SDP is sent.
+     * Guarantees the local port in the SDP offer/answer is open and listening.
+     */
+    @Synchronized
+    fun allocateLocalPort(): Int {
+        if (socket == null || socket!!.isClosed) {
+            try {
+                socket = DatagramSocket().apply {
+                    soTimeout = 500
+                    trafficClass = 0x10 or 0x08 // IPTOS_LOWDELAY | IPTOS_THROUGHPUT
+                }
+                boundLocalPort = socket?.localPort ?: 52000
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to allocate dynamic RTP socket: ${e.message}")
+                boundLocalPort = 52000
+            }
+        }
+        return boundLocalPort
+    }
 
     /**
      * Start RTP audio streaming with the given remote endpoint and codec.
@@ -111,7 +136,6 @@ class RtpAudioEngine(private val context: Context) {
         isOctetAligned: Boolean = (codecPayload == PAYLOAD_AMR_WB_OA || codecPayload == PAYLOAD_AMR_OA)
     ) {
         if (isRunning.get()) {
-            // If already running with identical configuration, keep streaming uninterrupted
             if (remoteHost == remoteHostStr && remotePort == this.remotePort &&
                 codecPayload == this.payloadType && isOctetAligned == this.isOctetAlignedMode &&
                 (localPort == 0 || localPort == boundLocalPort)) {
@@ -121,6 +145,8 @@ class RtpAudioEngine(private val context: Context) {
         }
 
         resetMetrics()
+        sessionStartNs = System.nanoTime()
+        jitterBuffer.clear()
         this.remoteHostStr = remoteHost
         this.remoteAddress = InetAddress.getByName(remoteHost)
         this.remotePort = remotePort
@@ -148,19 +174,21 @@ class RtpAudioEngine(private val context: Context) {
         this.seqNum = (SecureRandom().nextInt() and 0xFFFF).toShort()
         this.timestamp = SecureRandom().nextInt()
 
-        try {
-            socket = DatagramSocket(localPort).apply {
-                soTimeout = 2000
-                trafficClass = 0x10 or 0x08 // IPTOS_LOWDELAY | IPTOS_THROUGHPUT
+        if (socket == null || socket!!.isClosed) {
+            try {
+                socket = DatagramSocket(if (localPort > 0) localPort else 0).apply {
+                    soTimeout = 500
+                    trafficClass = 0x10 or 0x08
+                }
+                boundLocalPort = socket?.localPort ?: localPort
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed binding RTP socket to port $localPort, falling back to dynamic: ${e.message}")
+                socket = DatagramSocket().apply {
+                    soTimeout = 500
+                    trafficClass = 0x10 or 0x08
+                }
+                boundLocalPort = socket?.localPort ?: 0
             }
-            boundLocalPort = localPort
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to bind RTP socket to port $localPort, falling back to dynamic port: ${e.message}")
-            socket = DatagramSocket().apply {
-                soTimeout = 2000
-                trafficClass = 0x10 or 0x08
-            }
-            boundLocalPort = socket?.localPort ?: 0
         }
 
         try {
@@ -171,13 +199,45 @@ class RtpAudioEngine(private val context: Context) {
         }
 
         isRunning.set(true)
+        punchNatHole()
         startPlayback()
         startRecording()
         Log.i(TAG, "RTP Audio Engine started: local=$boundLocalPort -> remote=$remoteHost:$remotePort (payload=$payloadType, octetAlign=$isOctetAligned, rate=$sampleRate)")
     }
 
     /**
+     * Sends immediate symmetric RTP packets to punch stateful NAT pinholes on home routers.
+     */
+    private fun punchNatHole() {
+        val targetAddr = remoteAddress ?: return
+        val targetP = remotePort
+        if (targetP <= 0) return
+        val sock = socket ?: return
+
+        Thread({
+            try {
+                val dummy = ByteArray(12)
+                dummy[0] = 0x80.toByte()
+                dummy[1] = (payloadType and 0x7F).toByte()
+                dummy[2] = ((seqNum.toInt() shr 8) and 0xFF).toByte()
+                dummy[3] = (seqNum.toInt() and 0xFF).toByte()
+                val packet = DatagramPacket(dummy, dummy.size, targetAddr, targetP)
+                for (i in 0 until 3) {
+                    if (!sock.isClosed) {
+                        sock.send(packet)
+                    }
+                    Thread.sleep(10)
+                }
+                Log.d(TAG, "Symmetric RTP NAT hole punched to $remoteHostStr:$targetP")
+            } catch (e: Exception) {
+                Log.w(TAG, "NAT hole punch skipped: ${e.message}")
+            }
+        }, "RtpNatPunchThread").start()
+    }
+
+    /**
      * Seamlessly updates remote endpoint and codec parameters without interrupting audio streaming if identical.
+     * Reinitializes audio tracks safely if sample rate changes to avoid chipmunk/demon pitch voice.
      */
     @Synchronized
     fun updateRemoteEndpoint(
@@ -196,22 +256,34 @@ class RtpAudioEngine(private val context: Context) {
         val codecChanged = (codecPayload != this.payloadType || isOctetAligned != this.isOctetAlignedMode)
 
         if (!endpointChanged && !codecChanged) {
-            // Nothing changed, maintain uninterrupted audio streaming
             return
         }
+
+        val oldRate = sampleRate
+        val isWideband = codecPayload in listOf(PAYLOAD_AMR_WB, PAYLOAD_AMR_WB_OA, PAYLOAD_AMR_WB_BE)
+        val isNarrowband = codecPayload in listOf(PAYLOAD_AMR, PAYLOAD_AMR_OA, PAYLOAD_AMR_BE)
+        val newRate = if (isWideband) 16000 else 8000
 
         if (endpointChanged) {
             this.remoteHostStr = remoteHost
             this.remoteAddress = InetAddress.getByName(remoteHost)
             this.remotePort = remotePort
-            Log.i(TAG, "RTP remote endpoint seamlessly updated to $remoteHost:$remotePort")
+            punchNatHole()
+            Log.i(TAG, "RTP remote endpoint updated to $remoteHost:$remotePort")
         }
 
         if (codecChanged) {
             this.payloadType = codecPayload
             this.isOctetAlignedMode = isOctetAligned
-            amrCodec?.isOctetAligned = isOctetAligned
-            Log.i(TAG, "RTP payload parameter updated: payload=$codecPayload, octetAligned=$isOctetAligned")
+
+            if (newRate != oldRate) {
+                Log.i(TAG, "Sample rate changed ($oldRate -> $newRate), restarting audio pipelines")
+                start(localPort, remoteHost, remotePort, codecPayload, isOctetAligned)
+                return
+            } else {
+                amrCodec?.isOctetAligned = isOctetAligned
+                Log.i(TAG, "RTP payload parameter updated: payload=$codecPayload, octetAligned=$isOctetAligned")
+            }
         }
     }
 
@@ -226,7 +298,7 @@ class RtpAudioEngine(private val context: Context) {
         packetLoss.set(0)
         sequenceGaps.set(0)
         lastRxSeq = -1
-        lastTransit = 0
+        lastTransit = 0L
         jitterEst = 0.0
     }
 
@@ -304,6 +376,21 @@ class RtpAudioEngine(private val context: Context) {
                     Log.e(TAG, "Failed to initialize AudioRecord: ${e2.message}")
                     return@Thread
                 }
+            }
+
+            try {
+                if (android.media.audiofx.AcousticEchoCanceler.isAvailable()) {
+                    android.media.audiofx.AcousticEchoCanceler.create(recorder.audioSessionId)?.apply {
+                        enabled = true
+                    }
+                }
+                if (android.media.audiofx.NoiseSuppressor.isAvailable()) {
+                    android.media.audiofx.NoiseSuppressor.create(recorder.audioSessionId)?.apply {
+                        enabled = true
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Audio effect setup skipped: ${e.message}")
             }
 
             try {
@@ -410,6 +497,73 @@ class RtpAudioEngine(private val context: Context) {
         val fSize = samplesPerFrame
         val codec = amrCodec
 
+        // 1. Receiver Thread: Reads UDP packets into jitterBuffer and updates RFC 3550 telemetry
+        recvThread = Thread({
+            val recvBuffer = ByteArray(1500)
+            while (isRunning.get()) {
+                val sock = socket ?: break
+                if (sock.isClosed) break
+
+                val packet = DatagramPacket(recvBuffer, recvBuffer.size)
+                try {
+                    sock.receive(packet)
+                } catch (e: Exception) {
+                    continue
+                }
+
+                val len = packet.length
+                if (len < 12) continue
+
+                val v = (recvBuffer[0].toInt() and 0xC0) ushr 6
+                if (v != 2) continue
+
+                rxPackets.incrementAndGet()
+                rxBytes.addAndGet(len.toLong())
+
+                // RFC 3550 Sequence & Loss Telemetry
+                val seq = (((recvBuffer[2].toInt() and 0xFF) shl 8) or (recvBuffer[3].toInt() and 0xFF))
+                if (lastRxSeq != -1) {
+                    val delta = (seq - lastRxSeq) and 0xFFFF
+                    if (delta in 2..3000) {
+                        sequenceGaps.incrementAndGet()
+                        packetLoss.addAndGet((delta - 1).toLong())
+                    }
+                }
+                lastRxSeq = seq
+
+                // 64-bit Transit & Jitter Telemetry (eliminates 32-bit signed integer overflow)
+                val rtpTs = ((recvBuffer[4].toLong() and 0xFF) shl 24) or
+                        ((recvBuffer[5].toLong() and 0xFF) shl 16) or
+                        ((recvBuffer[6].toLong() and 0xFF) shl 8) or
+                        (recvBuffer[7].toLong() and 0xFF)
+                val arrivalMs = (System.nanoTime() - sessionStartNs) / 1_000_000L
+                val arrivalRtp = arrivalMs * (sRate / 1000)
+                val transit = arrivalRtp - rtpTs
+                if (lastTransit != 0L) {
+                    val d = Math.abs(transit - lastTransit)
+                    jitterEst += (d - jitterEst) / 16.0
+                }
+                lastTransit = transit
+
+                val pt = recvBuffer[1].toInt() and 0x7F
+                val cc = recvBuffer[0].toInt() and 0x0F
+                var offset = 12 + (cc * 4)
+
+                val x = (recvBuffer[0].toInt() and 0x10) != 0
+                if (x && len >= offset + 4) {
+                    val extLen = ((recvBuffer[offset + 2].toInt() and 0xFF) shl 8) or
+                            (recvBuffer[offset + 3].toInt() and 0xFF)
+                    offset += 4 + (extLen * 4)
+                }
+
+                val payloadLen = len - offset
+                if (payloadLen <= 0 || isHeld) continue
+
+                jitterBuffer.put(seq, recvBuffer, offset, payloadLen, pt)
+            }
+        }, "RtpRecvThread").apply { start() }
+
+        // 2. Playback Thread: Decodes buffered frames at steady 20ms pacing into AudioTrack
         playThread = Thread({
             val minBuf = AudioTrack.getMinBufferSize(
                 sRate,
@@ -434,83 +588,45 @@ class RtpAudioEngine(private val context: Context) {
                 return@Thread
             }
 
-            val recvBuffer = ByteArray(1500)
             val pcmOut = ShortArray(fSize)
 
             while (isRunning.get()) {
-                val sock = socket ?: break
-                if (sock.isClosed) break
+                val entry = jitterBuffer.get()
+                if (entry != null) {
+                    val pt = entry.pt
+                    val payload = entry.payload
 
-                val packet = DatagramPacket(recvBuffer, recvBuffer.size)
-                try {
-                    sock.receive(packet)
-                } catch (e: Exception) {
-                    continue
-                }
-
-                val len = packet.length
-                if (len < 12) continue
-
-                val v = (recvBuffer[0].toInt() and 0xC0) ushr 6
-                if (v != 2) continue
-
-                rxPackets.incrementAndGet()
-                rxBytes.addAndGet(len.toLong())
-
-                // Telemetry: sequence loss & jitter calculation (RFC 3550)
-                val seq = (((recvBuffer[2].toInt() and 0xFF) shl 8) or (recvBuffer[3].toInt() and 0xFF))
-                if (lastRxSeq != -1) {
-                    val delta = (seq - lastRxSeq) and 0xFFFF
-                    if (delta in 2..3000) {
-                        sequenceGaps.incrementAndGet()
-                        packetLoss.addAndGet((delta - 1).toLong())
+                    if (codec != null && (pt in listOf(PAYLOAD_AMR_WB, PAYLOAD_AMR_WB_OA, PAYLOAD_AMR_WB_BE, PAYLOAD_AMR, PAYLOAD_AMR_OA, PAYLOAD_AMR_BE))) {
+                        val decoded = codec.decodeFrame(payload, 0, payload.size, pcmOut, 0)
+                        if (decoded > 0) {
+                            track.write(pcmOut, 0, decoded)
+                        } else {
+                            pcmOut.fill(0)
+                            track.write(pcmOut, 0, fSize)
+                        }
+                    } else if (pt == PAYLOAD_PCMA) {
+                        val samples = minOf(payload.size, fSize)
+                        for (i in 0 until samples) {
+                            pcmOut[i] = G711Codec.alawToLinear(payload[i])
+                        }
+                        track.write(pcmOut, 0, samples)
+                    } else if (pt == PAYLOAD_PCMU) {
+                        val samples = minOf(payload.size, fSize)
+                        for (i in 0 until samples) {
+                            pcmOut[i] = G711Codec.ulawToLinear(payload[i])
+                        }
+                        track.write(pcmOut, 0, samples)
+                    } else {
+                        pcmOut.fill(0)
+                        track.write(pcmOut, 0, fSize)
                     }
-                }
-                lastRxSeq = seq
-
-                val rtpTs = ((recvBuffer[4].toInt() and 0xFF) shl 24) or
-                        ((recvBuffer[5].toInt() and 0xFF) shl 16) or
-                        ((recvBuffer[6].toInt() and 0xFF) shl 8) or
-                        (recvBuffer[7].toInt() and 0xFF)
-                val arrival = (System.currentTimeMillis() * (sRate / 1000)).toInt()
-                val transit = arrival - rtpTs
-                if (lastTransit != 0) {
-                    val d = Math.abs(transit - lastTransit)
-                    jitterEst += (d - jitterEst) / 16.0
-                }
-                lastTransit = transit
-
-                val pt = recvBuffer[1].toInt() and 0x7F
-                val cc = recvBuffer[0].toInt() and 0x0F
-                var offset = 12 + (cc * 4)
-
-                val x = (recvBuffer[0].toInt() and 0x10) != 0
-                if (x && len >= offset + 4) {
-                    val extLen = ((recvBuffer[offset + 2].toInt() and 0xFF) shl 8) or
-                            (recvBuffer[offset + 3].toInt() and 0xFF)
-                    offset += 4 + (extLen * 4)
-                }
-
-                val payloadLen = len - offset
-                if (payloadLen <= 0 || isHeld) continue
-
-                if (codec != null && (pt in listOf(PAYLOAD_AMR_WB, PAYLOAD_AMR_WB_OA, PAYLOAD_AMR_WB_BE, PAYLOAD_AMR, PAYLOAD_AMR_OA, PAYLOAD_AMR_BE))) {
-                    val decoded = codec.decodeFrame(recvBuffer, offset, payloadLen, pcmOut, 0)
-                    if (decoded > 0) {
-                        track.write(pcmOut, 0, decoded)
-                    }
-                } else if (pt == PAYLOAD_PCMA) {
-                    val samples = minOf(payloadLen, fSize)
-                    for (i in 0 until samples) {
-                        pcmOut[i] = G711Codec.alawToLinear(recvBuffer[offset + i])
-                    }
-                    track.write(pcmOut, 0, samples)
-                } else if (pt == PAYLOAD_PCMU) {
-                    val samples = minOf(payloadLen, fSize)
-                    for (i in 0 until samples) {
-                        pcmOut[i] = G711Codec.ulawToLinear(recvBuffer[offset + i])
-                    }
-                    track.write(pcmOut, 0, samples)
+                } else {
+                    // Buffer underflow / concealment: write 20ms silence to prevent hardware glitching
+                    pcmOut.fill(0)
+                    track.write(pcmOut, 0, fSize)
+                    try {
+                        Thread.sleep(10)
+                    } catch (_: Exception) {}
                 }
             }
 
@@ -609,10 +725,16 @@ class RtpAudioEngine(private val context: Context) {
         recordThread = null
 
         try {
+            recvThread?.interrupt()
+        } catch (_: Exception) {}
+        recvThread = null
+
+        try {
             playThread?.interrupt()
         } catch (_: Exception) {}
         playThread = null
 
+        jitterBuffer.clear()
         amrCodec?.release()
         amrCodec = null
 
@@ -622,5 +744,65 @@ class RtpAudioEngine(private val context: Context) {
             Log.w(TAG, "Failed resetting audio mode: ${e.message}")
         }
         Log.i(TAG, "RTP Audio Engine stopped")
+    }
+}
+
+/**
+ * Lightweight, thread-safe RTP Jitter Buffer for Wi-Fi jitter absorption and packet reordering.
+ */
+private data class RtpPacketEntry(
+    val seq: Int,
+    val payload: ByteArray,
+    val pt: Int
+)
+
+private class RtpJitterBuffer(private val targetDepth: Int = 3) {
+    private val queue = java.util.PriorityQueue<RtpPacketEntry> { a, b ->
+        val diff = (a.seq - b.seq) and 0xFFFF
+        if (diff < 32768) -1 else 1
+    }
+    private var lastPoppedSeq = -1
+    private var isBuffering = true
+
+    @Synchronized
+    fun put(seq: Int, data: ByteArray, offset: Int, length: Int, pt: Int) {
+        if (lastPoppedSeq != -1) {
+            val age = (lastPoppedSeq - seq) and 0xFFFF
+            if (age in 1..32767) {
+                // Packet arrived too late after its playback deadline
+                return
+            }
+        }
+        val copy = ByteArray(length)
+        System.arraycopy(data, offset, copy, 0, length)
+        queue.add(RtpPacketEntry(seq, copy, pt))
+
+        if (queue.size > targetDepth * 5) {
+            queue.poll() // Discard oldest to bound latency
+        }
+        if (isBuffering && queue.size >= targetDepth) {
+            isBuffering = false
+        }
+    }
+
+    @Synchronized
+    fun get(): RtpPacketEntry? {
+        if (isBuffering) return null
+        if (queue.isEmpty()) {
+            isBuffering = true
+            return null
+        }
+        val entry = queue.poll()
+        if (entry != null) {
+            lastPoppedSeq = entry.seq
+        }
+        return entry
+    }
+
+    @Synchronized
+    fun clear() {
+        queue.clear()
+        lastPoppedSeq = -1
+        isBuffering = true
     }
 }

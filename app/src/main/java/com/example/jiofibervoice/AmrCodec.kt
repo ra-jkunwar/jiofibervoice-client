@@ -148,48 +148,61 @@ class AmrCodec(val isWideband: Boolean, var isOctetAligned: Boolean = false) {
         }
     }
 
+    private val pendingEncodedFrames = java.util.ArrayDeque<ByteArray>()
+    private val pendingDecodedFrames = java.util.ArrayDeque<ShortArray>()
+
     /**
      * Encodes 1 frame of linear PCM shorts into RFC 4867 AMR payload.
-     * If isOctetAligned is true: returns CMR (0xF0) + AMR frame bytes.
-     * If isOctetAligned is false: returns RFC 4867 Bandwidth-Efficient packed bytes.
+     * Drains MediaCodec lookahead/pipeline without dropping frames.
      */
     fun encodeFrame(pcm: ShortArray, offset: Int = 0, length: Int = samplesPerFrame): ByteArray? {
         val enc = encoder ?: return null
         if (!isEncoderInitialized) return null
 
         try {
-            val inputIndex = enc.dequeueInputBuffer(2000L)
+            val inputIndex = enc.dequeueInputBuffer(4000L)
             if (inputIndex >= 0) {
-                val inputBuffer = enc.getInputBuffer(inputIndex) ?: return null
-                inputBuffer.clear()
-                val byteCount = length * 2
-                for (i in 0 until length) {
-                    val s = pcm[offset + i]
-                    inputBuffer.put((s.toInt() and 0xFF).toByte())
-                    inputBuffer.put(((s.toInt() shr 8) and 0xFF).toByte())
+                val inputBuffer = enc.getInputBuffer(inputIndex)
+                if (inputBuffer != null) {
+                    inputBuffer.clear()
+                    val byteCount = length * 2
+                    for (i in 0 until length) {
+                        val s = pcm[offset + i]
+                        inputBuffer.put((s.toInt() and 0xFF).toByte())
+                        inputBuffer.put(((s.toInt() shr 8) and 0xFF).toByte())
+                    }
+                    enc.queueInputBuffer(inputIndex, 0, byteCount, 0, 0)
                 }
-                enc.queueInputBuffer(inputIndex, 0, byteCount, 0, 0)
             }
 
             val bufferInfo = MediaCodec.BufferInfo()
-            val outputIndex = enc.dequeueOutputBuffer(bufferInfo, 2000L)
-            if (outputIndex >= 0) {
-                val outputBuffer = enc.getOutputBuffer(outputIndex) ?: return null
-                val frameData = ByteArray(bufferInfo.size)
-                outputBuffer.position(bufferInfo.offset)
-                outputBuffer.get(frameData)
-                enc.releaseOutputBuffer(outputIndex, false)
+            while (true) {
+                val outputIndex = enc.dequeueOutputBuffer(bufferInfo, 0L)
+                if (outputIndex >= 0) {
+                    val outputBuffer = enc.getOutputBuffer(outputIndex)
+                    if (outputBuffer != null && bufferInfo.size > 0) {
+                        val frameData = ByteArray(bufferInfo.size)
+                        outputBuffer.position(bufferInfo.offset)
+                        outputBuffer.get(frameData)
 
-                return if (isOctetAligned) {
-                    // RFC 4867 octet-aligned payload: CMR byte (0xF0) + AMR frame
-                    val rtpPayload = ByteArray(1 + frameData.size)
-                    rtpPayload[0] = CMR_NO_REQ
-                    System.arraycopy(frameData, 0, rtpPayload, 1, frameData.size)
-                    rtpPayload
+                        val rtpPayload = if (isOctetAligned) {
+                            val payload = ByteArray(1 + frameData.size)
+                            payload[0] = CMR_NO_REQ
+                            System.arraycopy(frameData, 0, payload, 1, frameData.size)
+                            payload
+                        } else {
+                            packBandwidthEfficient(frameData, isWideband, cmr = 0x0F)
+                        }
+                        pendingEncodedFrames.add(rtpPayload)
+                    }
+                    enc.releaseOutputBuffer(outputIndex, false)
                 } else {
-                    // RFC 4867 bandwidth-efficient payload
-                    packBandwidthEfficient(frameData, isWideband, cmr = 0x0F)
+                    break
                 }
+            }
+
+            if (pendingEncodedFrames.isNotEmpty()) {
+                return pendingEncodedFrames.poll()
             }
         } catch (e: Exception) {
             encoderErrorCount++
@@ -201,58 +214,73 @@ class AmrCodec(val isWideband: Boolean, var isOctetAligned: Boolean = false) {
     /**
      * Decodes an RFC 4867 AMR RTP payload into linear PCM shorts.
      * Handles both Octet-Aligned and Bandwidth-Efficient payloads based on isOctetAligned.
-     * Returns number of samples decoded into outPcm.
+     * Completely drains decoder pipeline into pending queue to prevent audio starvation.
      */
     fun decodeFrame(amrPayload: ByteArray, offset: Int, length: Int, outPcm: ShortArray, outOffset: Int = 0): Int {
         val dec = decoder ?: return 0
-        if (!isDecoderInitialized || length <= 0) return 0
+        if (!isDecoderInitialized) return 0
 
         try {
-            val storageFrame: ByteArray = if (isOctetAligned) {
-                // In Octet-Aligned mode:
-                // If first byte is CMR (lower 4 bits 0000), strip it:
-                val hasCmr = (amrPayload[offset].toInt() and 0x0F) == 0 && length > 1
-                val dataOffset = if (hasCmr) offset + 1 else offset
-                val dataLen = if (hasCmr) length - 1 else length
-                amrPayload.copyOfRange(dataOffset, dataOffset + dataLen)
-            } else {
-                // In Bandwidth-Efficient mode: unpack to storage frame
-                unpackBandwidthEfficient(amrPayload, offset, length, isWideband)
-            }
+            if (length > 0) {
+                val storageFrame: ByteArray = if (isOctetAligned) {
+                    val hasCmr = (amrPayload[offset].toInt() and 0x0F) == 0 && length > 1
+                    val dataOffset = if (hasCmr) offset + 1 else offset
+                    val dataLen = if (hasCmr) length - 1 else length
+                    amrPayload.copyOfRange(dataOffset, dataOffset + dataLen)
+                } else {
+                    unpackBandwidthEfficient(amrPayload, offset, length, isWideband)
+                }
 
-            if (storageFrame.isEmpty()) return 0
+                if (storageFrame.isNotEmpty()) {
+                    val h0 = storageFrame[0].toInt() and 0xFF
+                    val ft = (h0 ushr 3) and 0x0F
+                    val modeTable = if (isWideband) WB_MODE_NAMES else NB_MODE_NAMES
+                    lastDecodedMode = if (ft < modeTable.size) {
+                        "${if (isWideband) "WB" else "NB"} ${modeTable[ft]} (FT $ft)"
+                    } else {
+                        "FT $ft"
+                    }
 
-            // Update mode string from header
-            val h0 = storageFrame[0].toInt() and 0xFF
-            val ft = (h0 ushr 3) and 0x0F
-            val modeTable = if (isWideband) WB_MODE_NAMES else NB_MODE_NAMES
-            lastDecodedMode = if (ft < modeTable.size) {
-                "${if (isWideband) "WB" else "NB"} ${modeTable[ft]} (FT $ft)"
-            } else {
-                "FT $ft"
-            }
-
-            val inputIndex = dec.dequeueInputBuffer(2000L)
-            if (inputIndex >= 0) {
-                val inputBuffer = dec.getInputBuffer(inputIndex) ?: return 0
-                inputBuffer.clear()
-                inputBuffer.put(storageFrame)
-                dec.queueInputBuffer(inputIndex, 0, storageFrame.size, 0, 0)
+                    val inputIndex = dec.dequeueInputBuffer(4000L)
+                    if (inputIndex >= 0) {
+                        val inputBuffer = dec.getInputBuffer(inputIndex)
+                        if (inputBuffer != null) {
+                            inputBuffer.clear()
+                            inputBuffer.put(storageFrame)
+                            dec.queueInputBuffer(inputIndex, 0, storageFrame.size, 0, 0)
+                        }
+                    }
+                }
             }
 
             val bufferInfo = MediaCodec.BufferInfo()
-            val outputIndex = dec.dequeueOutputBuffer(bufferInfo, 2000L)
-            if (outputIndex >= 0) {
-                val outputBuffer = dec.getOutputBuffer(outputIndex) ?: return 0
-                outputBuffer.position(bufferInfo.offset)
-                val samplesDecoded = minOf(bufferInfo.size / 2, outPcm.size - outOffset)
-                for (i in 0 until samplesDecoded) {
-                    val low = outputBuffer.get().toInt() and 0xFF
-                    val high = outputBuffer.get().toInt()
-                    outPcm[outOffset + i] = ((high shl 8) or low).toShort()
+            while (true) {
+                val outputIndex = dec.dequeueOutputBuffer(bufferInfo, 0L)
+                if (outputIndex >= 0) {
+                    val outputBuffer = dec.getOutputBuffer(outputIndex)
+                    if (outputBuffer != null && bufferInfo.size > 0) {
+                        outputBuffer.position(bufferInfo.offset)
+                        val sampleCount = bufferInfo.size / 2
+                        val pcm = ShortArray(sampleCount)
+                        for (i in 0 until sampleCount) {
+                            val low = outputBuffer.get().toInt() and 0xFF
+                            val high = outputBuffer.get().toInt()
+                            pcm[i] = ((high shl 8) or low).toShort()
+                        }
+                        pendingDecodedFrames.add(pcm)
+                    }
+                    dec.releaseOutputBuffer(outputIndex, false)
+                } else {
+                    break
                 }
-                dec.releaseOutputBuffer(outputIndex, false)
-                return samplesDecoded
+            }
+
+            // Fill outPcm from pending decoded frames
+            if (pendingDecodedFrames.isNotEmpty()) {
+                val frame = pendingDecodedFrames.poll() ?: return 0
+                val copyCount = minOf(frame.size, outPcm.size - outOffset)
+                System.arraycopy(frame, 0, outPcm, outOffset, copyCount)
+                return copyCount
             }
         } catch (e: Exception) {
             decoderErrorCount++
@@ -262,6 +290,8 @@ class AmrCodec(val isWideband: Boolean, var isOctetAligned: Boolean = false) {
     }
 
     fun release() {
+        pendingEncodedFrames.clear()
+        pendingDecodedFrames.clear()
         try {
             encoder?.stop()
             encoder?.release()

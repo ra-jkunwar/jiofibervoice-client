@@ -108,6 +108,8 @@ class SipEngine(private val context: Context) {
         private set
     private var activeCallFromTag = ""
     private var activeCallToTag = ""
+    private var activeCallToHeader = ""
+    private var activeCallRouteSet = listOf<String>()
     private var activeCallCSeq = 1L
     private var activeInviteBranch = ""
     private var activeRemoteContact = ""
@@ -120,22 +122,30 @@ class SipEngine(private val context: Context) {
     private var lastInviteCleanUri = false
     private var isInviteRetry = false
 
+    private var reconnectAttempt = 0
+    private var reconnectRunnable: Runnable? = null
+    private var lastSocketActivityMs = System.currentTimeMillis()
+
     private var toneGenerator: ToneGenerator? = null
 
     fun start(config: SipConfig) {
         currentConfig = config
         stopConnection()
         isRunning.set(true)
+        reconnectAttempt = 0
 
-        Thread {
+        Thread({
             try {
                 connectTls(config)
                 sendRegister(config)
             } catch (e: Exception) {
                 Log.e(TAG, "Connection failed: ${e.message}", e)
                 postRegState(RegistrationState.FAILED, "Connection error: ${e.message}")
+                if (isRunning.get()) {
+                    scheduleReconnect()
+                }
             }
-        }.start()
+        }, "SipConnectThread").start()
     }
 
     private fun connectTls(config: SipConfig) {
@@ -159,6 +169,8 @@ class SipEngine(private val context: Context) {
         sslSocket = s
         socketIn = s.inputStream
         socketOut = s.outputStream
+        lastSocketActivityMs = System.currentTimeMillis()
+        reconnectAttempt = 0
 
         log("TLS Handshake completed successfully. Local endpoint: ${s.localAddress.hostAddress}:${s.localPort}")
         startReaderLoop()
@@ -178,9 +190,18 @@ class SipEngine(private val context: Context) {
                         log("TLS connection closed by peer")
                         break
                     }
+                    lastSocketActivityMs = System.currentTimeMillis()
                     accumulated += String(buffer, 0, read, Charsets.UTF_8)
 
                     while (true) {
+                        // RFC 3261 Section 7.5 / RFC 5626: Discard leading CRLF keep-alives
+                        while (accumulated.startsWith("\r\n")) {
+                            accumulated = accumulated.substring(2)
+                        }
+                        while (accumulated.startsWith("\n")) {
+                            accumulated = accumulated.substring(1)
+                        }
+
                         val headerEnd = accumulated.indexOf("\r\n\r\n")
                         if (headerEnd == -1) break
 
@@ -197,7 +218,9 @@ class SipEngine(private val context: Context) {
                         accumulated = accumulated.substring(totalMsgLen)
 
                         val msg = SipMessage.parse(rawMsg)
-                        handleIncomingMessage(msg)
+                        if (msg.startLine.isNotEmpty()) {
+                            handleIncomingMessage(msg)
+                        }
                     }
                 } catch (e: Exception) {
                     if (isRunning.get()) {
@@ -208,9 +231,52 @@ class SipEngine(private val context: Context) {
             }
 
             if (isRunning.get()) {
-                postRegState(RegistrationState.UNREGISTERED, "Connection disconnected")
+                postRegState(RegistrationState.UNREGISTERED, "Connection disconnected, reconnecting...")
+                scheduleReconnect()
             }
         }, "SipReaderThread").apply { start() }
+    }
+
+    private fun scheduleReconnect() {
+        if (!isRunning.get()) return
+        val config = currentConfig ?: return
+
+        reconnectRunnable?.let { mainHandler.removeCallbacks(it) }
+        reconnectAttempt++
+        val delayMs = minOf(2000L * (1 shl minOf(reconnectAttempt - 1, 4)), 30000L)
+        log("Scheduling auto-reconnect attempt #$reconnectAttempt in ${delayMs / 1000}s...")
+
+        reconnectRunnable = Runnable {
+            if (!isRunning.get()) return@Runnable
+            Thread({
+                try {
+                    closeSocketOnly()
+                    connectTls(config)
+                    sendRegister(config)
+                } catch (e: Exception) {
+                    log("Auto-reconnect attempt #$reconnectAttempt failed: ${e.message}")
+                    if (isRunning.get()) {
+                        scheduleReconnect()
+                    }
+                }
+            }, "SipReconnectThread").start()
+        }
+        mainHandler.postDelayed(reconnectRunnable!!, delayMs)
+    }
+
+    private fun closeSocketOnly() {
+        try {
+            socketIn?.close()
+        } catch (_: Exception) {}
+        try {
+            socketOut?.close()
+        } catch (_: Exception) {}
+        try {
+            sslSocket?.close()
+        } catch (_: Exception) {}
+        sslSocket = null
+        socketIn = null
+        socketOut = null
     }
 
     private fun handleIncomingMessage(msg: SipMessage) {
@@ -248,6 +314,7 @@ class SipEngine(private val context: Context) {
         val config = currentConfig ?: return
         when (msg.statusCode) {
             200 -> {
+                reconnectAttempt = 0
                 postRegState(RegistrationState.REGISTERED, "Registered successfully as +${config.cleanUsername}")
                 scheduleReRegistration(msg.header("Expires")?.toIntOrNull() ?: 300)
             }
@@ -282,6 +349,11 @@ class SipEngine(private val context: Context) {
 
                 val toTag = msg.toTag
                 if (!toTag.isNullOrBlank()) activeCallToTag = toTag
+                if (msg.to.isNotBlank()) activeCallToHeader = msg.to
+
+                if (msg.recordRouteList.isNotEmpty()) {
+                    activeCallRouteSet = msg.recordRouteList.reversed()
+                }
 
                 val contact = msg.contact
                 if (!contact.isNullOrBlank()) {
@@ -315,6 +387,11 @@ class SipEngine(private val context: Context) {
                 stopRingbackTone()
                 val toTag = msg.toTag
                 if (!toTag.isNullOrBlank()) activeCallToTag = toTag
+                if (msg.to.isNotBlank()) activeCallToHeader = msg.to
+
+                if (msg.recordRouteList.isNotEmpty()) {
+                    activeCallRouteSet = msg.recordRouteList.reversed()
+                }
 
                 val contact = msg.contact ?: "sip:${activeCallTarget}@${config.realm}"
                 activeRemoteContact = contact.substringAfter('<').substringBefore('>')
@@ -634,10 +711,12 @@ class SipEngine(private val context: Context) {
         activeCallId = randomHex(32) + "@$localIp"
         activeCallFromTag = randomHex(16)
         activeCallToTag = ""
+        activeCallToHeader = ""
+        activeCallRouteSet = emptyList()
         activeCallCSeq = 1L
         isInviteRetry = false
         lastInviteCleanUri = true
-        activeLocalRtpPort = 52000 + (SecureRandom().nextInt(50) * 2)
+        activeLocalRtpPort = rtpEngine.allocateLocalPort()
 
         postCallState(CallState.CALLING, normalized, "Initiating call to $normalized...")
         sendInvite(config, normalized, null, false, cleanUri = true)
@@ -691,6 +770,9 @@ class SipEngine(private val context: Context) {
         val ack = buildString {
             append("ACK $targetUri SIP/2.0\r\n")
             append("Via: SIP/2.0/TLS ${localIp}:${localPort};rkeep=180;branch=$branch\r\n")
+            activeCallRouteSet.forEach { route ->
+                append("Route: $route\r\n")
+            }
             append("Max-Forwards: 70\r\n")
             append("From: <sip:+${config.cleanUsername}@${config.realm}>;tag=$activeCallFromTag\r\n")
             append("To: ${msg.to}\r\n")
@@ -710,6 +792,9 @@ class SipEngine(private val context: Context) {
         val prack = buildString {
             append("PRACK $targetUri SIP/2.0\r\n")
             append("Via: SIP/2.0/TLS ${localIp}:${localPort};rkeep=180;branch=$branch\r\n")
+            activeCallRouteSet.forEach { route ->
+                append("Route: $route\r\n")
+            }
             append("Max-Forwards: 70\r\n")
             append("From: <sip:+${config.cleanUsername}@${config.realm}>;tag=$activeCallFromTag\r\n")
             append("To: ${msg.to}\r\n")
@@ -725,7 +810,7 @@ class SipEngine(private val context: Context) {
     fun answerCall() {
         val msg = incomingInviteMsg ?: return
         val config = currentConfig ?: return
-        activeLocalRtpPort = 52000 + (SecureRandom().nextInt(50) * 2)
+        activeLocalRtpPort = rtpEngine.allocateLocalPort()
 
         val remoteRtpPort = msg.sdpAudioPort ?: 0
         val remoteRtpIp = msg.sdpAudioIp ?: config.proxyHost
@@ -784,12 +869,16 @@ class SipEngine(private val context: Context) {
             val branch = "z9hG4bK" + randomHex(16)
             activeCallCSeq++
             val byeTarget = if (activeRemoteContact.isNotEmpty()) activeRemoteContact else (if (lastInviteCleanUri) "sip:${activeCallTarget}@${config.realm}" else "sip:${activeCallTarget}@${config.realm};user=phone")
+            val toHdr = if (activeCallToHeader.isNotEmpty()) activeCallToHeader else "<sip:${activeCallTarget}@${config.realm}>;tag=$activeCallToTag"
             val bye = buildString {
                 append("BYE $byeTarget SIP/2.0\r\n")
                 append("Via: SIP/2.0/TLS ${localIp}:${localPort};rkeep=180;branch=$branch\r\n")
+                activeCallRouteSet.forEach { route ->
+                    append("Route: $route\r\n")
+                }
                 append("Max-Forwards: 70\r\n")
                 append("From: <sip:+${config.cleanUsername}@${config.realm}>;tag=$activeCallFromTag\r\n")
-                append("To: <sip:${activeCallTarget}@${config.realm}>;tag=$activeCallToTag\r\n")
+                append("To: $toHdr\r\n")
                 append("Call-ID: $activeCallId\r\n")
                 append("CSeq: $activeCallCSeq BYE\r\n")
                 append("User-Agent: $USER_AGENT\r\n")
@@ -859,10 +948,64 @@ class SipEngine(private val context: Context) {
     }
 
     /**
-     * Builds SDP Answer to an offer received in UPDATE or re-INVITE.
+     * Builds RFC 3264 SDP Answer matching the remote SDP offer (AMR-WB, AMR-NB, PCMA, PCMU and DTMF).
      */
     private fun buildSdpAnswer(ip: String, port: Int, offer: SipMessage?): String {
-        return buildSdp(ip, port)
+        val sdpSession = System.currentTimeMillis() / 1000
+        val selectedPayload = offer?.sdpAudioPayload ?: 126
+        val dtmfPayload = offer?.sdpDtmfPayload ?: (if (selectedPayload in listOf(126, 125)) 122 else 101)
+
+        return buildString {
+            append("v=0\r\n")
+            append("o=Juice $sdpSession $sdpSession IN IP4 $ip\r\n")
+            append("s=-\r\n")
+            append("c=IN IP4 $ip\r\n")
+            append("t=0 0\r\n")
+            append("m=audio $port RTP/AVP $selectedPayload $dtmfPayload\r\n")
+            append("b=AS:37\r\n")
+            append("b=RS:462\r\n")
+            append("b=RR:1387\r\n")
+            when (selectedPayload) {
+                126 -> {
+                    append("a=rtpmap:126 AMR-WB/16000\r\n")
+                    append("a=fmtp:126 mode-set=0,1,2,3,4,5,6,7,8; mode-change-capability=2; max-red=0\r\n")
+                }
+                125 -> {
+                    append("a=rtpmap:125 AMR-WB/16000\r\n")
+                    append("a=fmtp:125 octet-align=1; mode-set=0,1,2,3,4,5,6,7,8; mode-change-capability=2; max-red=0\r\n")
+                }
+                124 -> {
+                    append("a=rtpmap:124 AMR/8000\r\n")
+                    append("a=fmtp:124 mode-set=0,1,2,3,4,5,6,7; mode-change-capability=2; max-red=0\r\n")
+                }
+                123 -> {
+                    append("a=rtpmap:123 AMR/8000\r\n")
+                    append("a=fmtp:123 octet-align=1; mode-set=0,1,2,3,4,5,6,7; mode-change-capability=2; max-red=0\r\n")
+                }
+                8 -> {
+                    append("a=rtpmap:8 PCMA/8000\r\n")
+                }
+                0 -> {
+                    append("a=rtpmap:0 PCMU/8000\r\n")
+                }
+                else -> {
+                    append("a=rtpmap:$selectedPayload AMR-WB/16000\r\n")
+                }
+            }
+            if (dtmfPayload == 122) {
+                append("a=rtpmap:122 telephone-event/16000\r\n")
+                append("a=fmtp:122 0-15\r\n")
+            } else if (dtmfPayload == 121) {
+                append("a=rtpmap:121 telephone-event/8000\r\n")
+                append("a=fmtp:121 0-15\r\n")
+            } else {
+                append("a=rtpmap:101 telephone-event/8000\r\n")
+                append("a=fmtp:101 0-16\r\n")
+            }
+            append("a=ptime:20\r\n")
+            append("a=maxptime:240\r\n")
+            append("a=sendrecv\r\n")
+        }
     }
 
     private fun authHeaderValue(config: SipConfig, method: String, uri: String, authChallenge: String): String {
@@ -942,21 +1085,35 @@ class SipEngine(private val context: Context) {
         keepAliveRunnable = object : Runnable {
             override fun run() {
                 if (isRunning.get() && sslSocket != null && !sslSocket!!.isClosed) {
+                    // Dead connection detection (no traffic or keep-alive response for 60s)
+                    if (System.currentTimeMillis() - lastSocketActivityMs > 60000L) {
+                        log("No inbound socket traffic for 60s. Resetting dead connection and reconnecting...")
+                        closeSocketOnly()
+                        scheduleReconnect()
+                        return
+                    }
+
                     // Send CRLF keep-alive ping per RFC 5626
-                    Thread {
+                    Thread({
                         try {
                             val out = socketOut ?: return@Thread
                             synchronized(out) {
                                 out.write("\r\n\r\n".toByteArray(Charsets.US_ASCII))
                                 out.flush()
                             }
-                        } catch (_: Exception) {}
-                    }.start()
-                    mainHandler.postDelayed(this, 25000L)
+                        } catch (e: Exception) {
+                            log("Keep-alive send error: ${e.message}")
+                            if (isRunning.get()) {
+                                closeSocketOnly()
+                                scheduleReconnect()
+                            }
+                        }
+                    }, "SipKeepAliveThread").start()
                 }
+                mainHandler.postDelayed(this, 20000L)
             }
         }
-        mainHandler.postDelayed(keepAliveRunnable!!, 25000L)
+        mainHandler.postDelayed(keepAliveRunnable!!, 20000L)
     }
 
     private fun startRingbackTone() {
@@ -988,23 +1145,13 @@ class SipEngine(private val context: Context) {
         isRunning.set(false)
         reRegRunnable?.let { mainHandler.removeCallbacks(it) }
         keepAliveRunnable?.let { mainHandler.removeCallbacks(it) }
+        reconnectRunnable?.let { mainHandler.removeCallbacks(it) }
         stopRingbackTone()
         rtpEngine.stop()
-
+        closeSocketOnly()
         try {
-            socketIn?.close()
+            readerThread?.interrupt()
         } catch (_: Exception) {}
-        try {
-            socketOut?.close()
-        } catch (_: Exception) {}
-        try {
-            sslSocket?.close()
-        } catch (_: Exception) {}
-
-        socketIn = null
-        socketOut = null
-        sslSocket = null
-        readerThread?.interrupt()
         readerThread = null
     }
 
