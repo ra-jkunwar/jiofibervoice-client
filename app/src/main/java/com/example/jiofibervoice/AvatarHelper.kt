@@ -3,20 +3,20 @@ package com.example.jiofibervoice
 import android.graphics.drawable.GradientDrawable
 
 /**
- * Generates deterministic initials and avatar background colors strictly excluding blue.
- * Palette: Emerald, Deep Forest, Sage, Warm Amber, Ochre, Terracotta, Warm Olive, Burgundy, Charcoal.
+ * Generates deterministic initials and warm editorial avatar backgrounds strictly excluding blue.
+ * Palette: Signal Pine, Deep Forest, Botanical Sage, Burnished Amber, Ochre, Terracotta, Olive, Plum, Espresso.
  */
 object AvatarHelper {
     val AVATAR_COLORS = intArrayOf(
-        0xFF16A34A.toInt(), // Emerald
-        0xFF0F5132.toInt(), // Deep Forest
-        0xFF4A6B5B.toInt(), // Sage
-        0xFFD97706.toInt(), // Warm Amber
-        0xFFB45309.toInt(), // Ochre
-        0xFFC2410C.toInt(), // Terracotta
-        0xFF4D7C0F.toInt(), // Warm Olive
-        0xFF831843.toInt(), // Burgundy
-        0xFF44403C.toInt()  // Charcoal
+        0xFF0E7C55.toInt(), // Signal Pine
+        0xFF14532D.toInt(), // Deep Forest
+        0xFF4D6B5E.toInt(), // Botanical Sage
+        0xFFC2711A.toInt(), // Burnished Amber
+        0xFF9A5B13.toInt(), // Ochre
+        0xFFB5472A.toInt(), // Terracotta
+        0xFF547222.toInt(), // Warm Olive
+        0xFF7D2E46.toInt(), // Mulberry Plum
+        0xFF474139.toInt()  // Warm Espresso
     )
 
     fun getAvatarColor(identifier: String): Int {

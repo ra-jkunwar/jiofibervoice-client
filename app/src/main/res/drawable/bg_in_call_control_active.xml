@@ -3,7 +3,7 @@
     android:color="@color/surface_button_pressed">
     <item>
         <shape android:shape="oval">
-            <solid android:color="@color/white" />
+            <solid android:color="@color/in_call_active_fill" />
         </shape>
     </item>
 </ripple>

@@ -1,6 +1,11 @@
 package com.example.jiofibervoice
 
 import android.Manifest
+import android.animation.AnimatorSet
+import android.animation.ObjectAnimator
+import android.animation.PropertyValuesHolder
+import android.animation.ValueAnimator
+import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ComponentName
@@ -17,9 +22,13 @@ import android.os.Looper
 import android.provider.ContactsContract
 import android.text.Editable
 import android.text.TextWatcher
+import android.view.HapticFeedbackConstants
 import android.view.LayoutInflater
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.DecelerateInterpolator
+import android.view.animation.OvershootInterpolator
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
@@ -51,6 +60,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var topAppBar: LinearLayout
 
     // Top Navigation & Status Indicator
+    private lateinit var layoutStatusContainer: View
     private lateinit var viewStatusDot: View
     private lateinit var topStatusBadge: TextView
     private lateinit var bottomNavBar: View
@@ -84,6 +94,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var dialNumberEdit: EditText
     private lateinit var dialerNameHint: TextView
     private lateinit var dialerAddToContacts: TextView
+    private lateinit var dialerMatchesCard: View
     private lateinit var dialerMatchesListView: ListView
     private lateinit var btnBackspace: ImageView
     private lateinit var btnCall: ImageButton
@@ -150,6 +161,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var logsScrollView: ScrollView
 
     // 5. In-Call Overlay Views
+    private lateinit var inCallPulseRingOuter: View
+    private lateinit var inCallPulseRingInner: View
     private lateinit var inCallAvatarText: TextView
     private lateinit var inCallContactName: TextView
     private lateinit var inCallRemoteText: TextView
@@ -188,6 +201,9 @@ class MainActivity : AppCompatActivity() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var currentActiveTab = 0
     private var diagnosticsExpanded = true
+    private var wasCallActive = false
+    private var pulseAnimatorSet: AnimatorSet? = null
+    private var statusDotAnimator: ObjectAnimator? = null
 
     private var pendingMicAction: (() -> Unit)? = null
     private val REQ_CODE_MIC = 201
@@ -272,11 +288,14 @@ class MainActivity : AppCompatActivity() {
     override fun onPause() {
         super.onPause()
         mainHandler.removeCallbacks(uiRefreshRunnable)
+        stopPulseAnimations()
+        stopStatusDotPulse()
     }
 
     private fun initViews() {
         rootLayout = findViewById(R.id.rootLayout)
         topAppBar = findViewById(R.id.topAppBar)
+        layoutStatusContainer = findViewById(R.id.layoutStatusContainer)
         viewStatusDot = findViewById(R.id.viewStatusDot)
         topStatusBadge = findViewById(R.id.topStatusBadge)
         bottomNavBar = findViewById(R.id.bottomNavBar)
@@ -312,6 +331,7 @@ class MainActivity : AppCompatActivity() {
         dialNumberEdit = findViewById(R.id.dialNumberEdit)
         dialerNameHint = findViewById(R.id.dialerNameHint)
         dialerAddToContacts = findViewById(R.id.dialerAddToContacts)
+        dialerMatchesCard = findViewById(R.id.dialerMatchesCard)
         dialerMatchesListView = findViewById(R.id.dialerMatchesListView)
         btnBackspace = findViewById(R.id.btnBackspace)
         btnCall = findViewById(R.id.btnCall)
@@ -372,6 +392,8 @@ class MainActivity : AppCompatActivity() {
         btnClearLogs = findViewById(R.id.btnClearLogs)
         logsScrollView = findViewById(R.id.logsScrollView)
 
+        inCallPulseRingOuter = findViewById(R.id.inCallPulseRingOuter)
+        inCallPulseRingInner = findViewById(R.id.inCallPulseRingInner)
         inCallAvatarText = findViewById(R.id.inCallAvatarText)
         inCallContactName = findViewById(R.id.inCallContactName)
         inCallRemoteText = findViewById(R.id.inCallRemoteText)
@@ -410,17 +432,24 @@ class MainActivity : AppCompatActivity() {
             // Dynamic padding for Top App Bar to clear status bar
             topAppBar.setPadding(
                 topAppBar.paddingLeft,
-                systemBars.top + (4 * density).toInt(),
+                systemBars.top + (10 * density).toInt(),
                 topAppBar.paddingRight,
-                (4 * density).toInt()
+                (10 * density).toInt()
             )
+
+            // Dynamic top margin for floating Incoming Call banner so it clears status bar
+            (incomingCallCard.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
+                val side = (16 * density).toInt()
+                lp.setMargins(side, systemBars.top + (12 * density).toInt(), side, side)
+                incomingCallCard.layoutParams = lp
+            }
 
             // Dynamic padding for Bottom Nav Bar to clear navigation bar / gesture pill
             bottomNavBar.setPadding(
                 bottomNavBar.paddingLeft,
-                bottomNavBar.paddingTop,
+                (6 * density).toInt(),
                 bottomNavBar.paddingRight,
-                systemBars.bottom + (4 * density).toInt()
+                systemBars.bottom + (6 * density).toInt()
             )
 
             // In-Call Full Overlay accounts for both top and bottom insets
@@ -477,7 +506,17 @@ class MainActivity : AppCompatActivity() {
                 val name = callController.contacts.resolveContactName(caller) ?: caller
                 incomingCallerName.text = name
                 incomingCallerText.text = caller
-                incomingCallCard.visibility = View.VISIBLE
+                if (incomingCallCard.visibility != View.VISIBLE) {
+                    incomingCallCard.visibility = View.VISIBLE
+                    incomingCallCard.alpha = 0f
+                    incomingCallCard.translationY = -48f
+                    incomingCallCard.animate()
+                        .alpha(1f)
+                        .translationY(0f)
+                        .setDuration(260L)
+                        .setInterpolator(DecelerateInterpolator())
+                        .start()
+                }
             }
         }
     }
@@ -489,6 +528,7 @@ class MainActivity : AppCompatActivity() {
         navSettingsBtn.setOnClickListener { switchTab(3) }
 
         findViewById<View>(R.id.layoutStatusContainer)?.setOnClickListener {
+            it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
             val cfg = SipConfig.loadFromPrefs(this)
             if (cfg != null) {
                 Toast.makeText(this, "Reconnecting voice service...", Toast.LENGTH_SHORT).show()
@@ -502,7 +542,100 @@ class MainActivity : AppCompatActivity() {
         switchTab(0)
     }
 
+    @SuppressLint("ClickableViewAccessibility")
+    private fun attachTactilePress(view: View, pressedScale: Float = 0.93f, withHaptic: Boolean = true) {
+        view.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    if (withHaptic) {
+                        v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    }
+                    v.animate()
+                        .scaleX(pressedScale)
+                        .scaleY(pressedScale)
+                        .setDuration(95L)
+                        .setInterpolator(DecelerateInterpolator())
+                        .start()
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    v.animate()
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setDuration(170L)
+                        .setInterpolator(OvershootInterpolator(1.6f))
+                        .start()
+                }
+            }
+            false
+        }
+    }
+
+    private fun animateViewEntrance(target: View) {
+        target.alpha = 0f
+        target.translationY = 18f
+        target.animate()
+            .alpha(1f)
+            .translationY(0f)
+            .setDuration(190L)
+            .setInterpolator(DecelerateInterpolator())
+            .start()
+    }
+
+    private fun startPulseAnimations() {
+        if (pulseAnimatorSet?.isRunning == true) return
+        val outerX = PropertyValuesHolder.ofFloat(View.SCALE_X, 0.92f, 1.12f)
+        val outerY = PropertyValuesHolder.ofFloat(View.SCALE_Y, 0.92f, 1.12f)
+        val outerA = PropertyValuesHolder.ofFloat(View.ALPHA, 0.42f, 0.08f)
+        val outerAnim = ObjectAnimator.ofPropertyValuesHolder(inCallPulseRingOuter, outerX, outerY, outerA).apply {
+            duration = 1900L
+            repeatCount = ValueAnimator.INFINITE
+            repeatMode = ValueAnimator.REVERSE
+            interpolator = DecelerateInterpolator()
+        }
+
+        val innerX = PropertyValuesHolder.ofFloat(View.SCALE_X, 0.96f, 1.06f)
+        val innerY = PropertyValuesHolder.ofFloat(View.SCALE_Y, 0.96f, 1.06f)
+        val innerA = PropertyValuesHolder.ofFloat(View.ALPHA, 0.65f, 0.25f)
+        val innerAnim = ObjectAnimator.ofPropertyValuesHolder(inCallPulseRingInner, innerX, innerY, innerA).apply {
+            duration = 1900L
+            repeatCount = ValueAnimator.INFINITE
+            repeatMode = ValueAnimator.REVERSE
+            interpolator = DecelerateInterpolator()
+        }
+
+        pulseAnimatorSet = AnimatorSet().apply {
+            playTogether(outerAnim, innerAnim)
+            start()
+        }
+    }
+
+    private fun stopPulseAnimations() {
+        pulseAnimatorSet?.cancel()
+        pulseAnimatorSet = null
+        inCallPulseRingOuter.scaleX = 1f
+        inCallPulseRingOuter.scaleY = 1f
+        inCallPulseRingInner.scaleX = 1f
+        inCallPulseRingInner.scaleY = 1f
+    }
+
+    private fun startStatusDotPulse() {
+        if (statusDotAnimator?.isRunning == true) return
+        statusDotAnimator = ObjectAnimator.ofFloat(viewStatusDot, View.ALPHA, 1f, 0.25f).apply {
+            duration = 700L
+            repeatCount = ValueAnimator.INFINITE
+            repeatMode = ValueAnimator.REVERSE
+            start()
+        }
+    }
+
+    private fun stopStatusDotPulse() {
+        statusDotAnimator?.cancel()
+        statusDotAnimator = null
+        viewStatusDot.alpha = 1f
+    }
+
     private fun switchTab(tabIndex: Int) {
+        val prevTab = currentActiveTab
         currentActiveTab = tabIndex
         viewVoiceServiceSetup.visibility = View.GONE
         viewDiagnostics.visibility = View.GONE
@@ -527,11 +660,21 @@ class MainActivity : AppCompatActivity() {
             viewRecents.visibility = if (tabIndex == 1) View.VISIBLE else View.GONE
             viewContacts.visibility = if (tabIndex == 2) View.VISIBLE else View.GONE
             viewSettings.visibility = if (tabIndex == 3) View.VISIBLE else View.GONE
+
+            if (prevTab != tabIndex) {
+                val activeView = when (tabIndex) {
+                    0 -> viewDialer
+                    1 -> viewRecents
+                    2 -> viewContacts
+                    else -> viewSettings
+                }
+                animateViewEntrance(activeView)
+            }
         }
 
         // Highlight selected nav tab with pill and accent colors
         val activePillRes = R.drawable.bg_nav_pill
-        val activeColor = getColor(R.color.call_green)
+        val activeColor = getColor(R.color.accent_primary)
         val mutedColor = getColor(R.color.text_secondary)
 
         pillNavDialer.setBackgroundResource(if (tabIndex == 0) activePillRes else 0)
@@ -562,6 +705,7 @@ class MainActivity : AppCompatActivity() {
         viewDialer.visibility = View.GONE
         viewRecents.visibility = View.GONE
         viewContacts.visibility = View.GONE
+        animateViewEntrance(subView)
     }
 
     private fun hideSubScreen() {
@@ -579,10 +723,15 @@ class MainActivity : AppCompatActivity() {
         )
 
         for ((id, char) in keyMap) {
-            findViewById<View>(id).setOnClickListener {
+            val keyView = findViewById<View>(id)
+            attachTactilePress(keyView, pressedScale = 0.92f)
+            keyView.setOnClickListener {
                 appendDialDigit(char.toString())
             }
         }
+
+        attachTactilePress(btnCall, pressedScale = 0.94f)
+        attachTactilePress(btnBackspace, pressedScale = 0.90f)
 
         findViewById<View>(R.id.key0).setOnLongClickListener {
             appendDialDigit("+")
@@ -627,6 +776,7 @@ class MainActivity : AppCompatActivity() {
                 dialNumberEdit.setText(selected.number)
                 dialNumberEdit.setSelection(dialNumberEdit.text.length)
                 dialerNameHint.text = selected.name
+                dialerMatchesCard.visibility = View.GONE
                 dialerMatchesListView.visibility = View.GONE
             }
         }
@@ -666,6 +816,7 @@ class MainActivity : AppCompatActivity() {
     private fun updateDialerMatches(num: String) {
         val digits = num.replace(Regex("""[^\d]"""), "")
         if (digits.isEmpty()) {
+            dialerMatchesCard.visibility = View.GONE
             dialerMatchesListView.visibility = View.GONE
             dialerNameHint.text = ""
             currentDialerMatches = emptyList()
@@ -684,6 +835,7 @@ class MainActivity : AppCompatActivity() {
         currentDialerMatches = matches
 
         if (matches.isNotEmpty()) {
+            dialerMatchesCard.visibility = View.VISIBLE
             dialerMatchesListView.visibility = View.VISIBLE
             val first = matches.first()
             dialerNameHint.text = if (matches.size == 1) {
@@ -728,6 +880,7 @@ class MainActivity : AppCompatActivity() {
                         dialNumberEdit.setText(item.number)
                         dialNumberEdit.setSelection(dialNumberEdit.text.length)
                         dialerNameHint.text = item.name
+                        dialerMatchesCard.visibility = View.GONE
                         dialerMatchesListView.visibility = View.GONE
                     }
 
@@ -744,6 +897,7 @@ class MainActivity : AppCompatActivity() {
             }
             dialerMatchesListView.adapter = adapter
         } else {
+            dialerMatchesCard.visibility = View.GONE
             dialerMatchesListView.visibility = View.GONE
             val resolved = callController.contacts.resolveContactName(num)
             dialerNameHint.text = resolved ?: "Prefix with 0 or +91 for mobile"
@@ -1266,20 +1420,30 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupInCallControls() {
+        attachTactilePress(btnInCallMute, pressedScale = 0.92f)
+        attachTactilePress(btnInCallSpeaker, pressedScale = 0.92f)
+        attachTactilePress(btnInCallBluetooth, pressedScale = 0.92f)
+        attachTactilePress(btnInCallHold, pressedScale = 0.92f)
+        attachTactilePress(btnInCallKeypad, pressedScale = 0.92f)
+        attachTactilePress(btnInCallMore, pressedScale = 0.92f)
+        attachTactilePress(btnInCallEnd, pressedScale = 0.92f)
+        attachTactilePress(btnAnswerCall, pressedScale = 0.93f)
+        attachTactilePress(btnDeclineCall, pressedScale = 0.93f)
+
         btnInCallMute.setOnClickListener {
             val muted = callController.toggleMute()
             textInCallMute.text = if (muted) "Unmute" else "Mute"
             (btnInCallMute as? ViewGroup)?.getChildAt(0)?.setBackgroundResource(if (muted) R.drawable.bg_in_call_control_active else R.drawable.bg_in_call_control)
-            textInCallMute.setTextColor(getColor(if (muted) R.color.white else R.color.in_call_text_secondary))
-            iconInCallMute.setColorFilter(getColor(if (muted) R.color.black else R.color.white))
+            textInCallMute.setTextColor(getColor(if (muted) R.color.in_call_text_primary else R.color.in_call_text_secondary))
+            iconInCallMute.setColorFilter(getColor(if (muted) R.color.in_call_active_icon else R.color.in_call_text_primary))
         }
 
         btnInCallSpeaker.setOnClickListener {
             val speaker = callController.toggleSpeaker()
             textInCallSpeaker.text = if (speaker) "Earpiece" else "Speaker"
             (btnInCallSpeaker as? ViewGroup)?.getChildAt(0)?.setBackgroundResource(if (speaker) R.drawable.bg_in_call_control_active else R.drawable.bg_in_call_control)
-            textInCallSpeaker.setTextColor(getColor(if (speaker) R.color.white else R.color.in_call_text_secondary))
-            iconInCallSpeaker.setColorFilter(getColor(if (speaker) R.color.black else R.color.white))
+            textInCallSpeaker.setTextColor(getColor(if (speaker) R.color.in_call_text_primary else R.color.in_call_text_secondary))
+            iconInCallSpeaker.setColorFilter(getColor(if (speaker) R.color.in_call_active_icon else R.color.in_call_text_primary))
         }
 
         btnInCallBluetooth.setOnClickListener {
@@ -1287,17 +1451,18 @@ class MainActivity : AppCompatActivity() {
             val turnOnBt = route != AudioRoute.BLUETOOTH
             callController.audioManagerHelper.setBluetooth(turnOnBt)
             val isBt = callController.audioManagerHelper.currentRoute == AudioRoute.BLUETOOTH
+            textInCallBluetooth.text = if (isBt) "BT On" else "Bluetooth"
             (btnInCallBluetooth as? ViewGroup)?.getChildAt(0)?.setBackgroundResource(if (isBt) R.drawable.bg_in_call_control_active else R.drawable.bg_in_call_control)
-            textInCallBluetooth.setTextColor(getColor(if (isBt) R.color.white else R.color.in_call_text_secondary))
-            iconInCallBluetooth.setColorFilter(getColor(if (isBt) R.color.black else R.color.white))
+            textInCallBluetooth.setTextColor(getColor(if (isBt) R.color.in_call_text_primary else R.color.in_call_text_secondary))
+            iconInCallBluetooth.setColorFilter(getColor(if (isBt) R.color.in_call_active_icon else R.color.in_call_text_primary))
         }
 
         btnInCallHold.setOnClickListener {
             val held = callController.toggleHold()
             textInCallHold.text = if (held) "Unhold" else "Hold"
             (btnInCallHold as? ViewGroup)?.getChildAt(0)?.setBackgroundResource(if (held) R.drawable.bg_in_call_control_active else R.drawable.bg_in_call_control)
-            textInCallHold.setTextColor(getColor(if (held) R.color.white else R.color.in_call_text_secondary))
-            findViewById<ImageView>(R.id.iconInCallHold)?.setColorFilter(getColor(if (held) R.color.black else R.color.white))
+            textInCallHold.setTextColor(getColor(if (held) R.color.in_call_text_primary else R.color.in_call_text_secondary))
+            findViewById<ImageView>(R.id.iconInCallHold)?.setColorFilter(getColor(if (held) R.color.in_call_active_icon else R.color.in_call_text_primary))
         }
 
         btnInCallKeypad.setOnClickListener {
@@ -1339,7 +1504,9 @@ class MainActivity : AppCompatActivity() {
         )
 
         for ((id, char) in dtmfMap) {
-            findViewById<Button>(id).setOnClickListener {
+            val dtmfBtn = findViewById<Button>(id)
+            attachTactilePress(dtmfBtn, pressedScale = 0.90f)
+            dtmfBtn.setOnClickListener {
                 callController.sendDtmf(char)
                 inCallDtmfDigitsText.append(char.toString())
             }
@@ -1383,22 +1550,28 @@ class MainActivity : AppCompatActivity() {
         val callerName = callController.activeCallerName.value
         val durationSec = callController.callDurationSec.value
 
-        // Top Status Badge & Dot
+        // Top Status Badge, Pill Surface & Pulse Dot
         when (regState) {
             SipEngine.RegistrationState.REGISTERED -> {
+                stopStatusDotPulse()
+                layoutStatusContainer.setBackgroundResource(R.drawable.bg_status_pill_green)
                 viewStatusDot.setBackgroundResource(R.drawable.bg_status_dot_green)
-                topStatusBadge.text = "Ready"
+                topStatusBadge.text = "READY"
                 topStatusBadge.setTextColor(getColor(R.color.call_green))
             }
             SipEngine.RegistrationState.REGISTERING -> {
+                layoutStatusContainer.setBackgroundResource(R.drawable.bg_status_pill_amber)
                 viewStatusDot.setBackgroundResource(R.drawable.bg_status_dot_amber)
-                topStatusBadge.text = "Connecting"
+                topStatusBadge.text = "SYNCING"
                 topStatusBadge.setTextColor(getColor(R.color.warning_amber))
+                startStatusDotPulse()
             }
             else -> {
+                stopStatusDotPulse()
+                layoutStatusContainer.setBackgroundResource(R.drawable.bg_status_pill_red)
                 viewStatusDot.setBackgroundResource(R.drawable.bg_status_dot_red)
-                topStatusBadge.text = "Offline"
-                topStatusBadge.setTextColor(getColor(R.color.text_muted))
+                topStatusBadge.text = "OFFLINE"
+                topStatusBadge.setTextColor(getColor(R.color.hangup_red))
             }
         }
 
@@ -1410,11 +1583,19 @@ class MainActivity : AppCompatActivity() {
         )
 
         if (isCallActive) {
+            stopStatusDotPulse()
+            layoutStatusContainer.setBackgroundResource(R.drawable.bg_status_pill_green)
             viewStatusDot.setBackgroundResource(R.drawable.bg_status_dot_green)
-            topStatusBadge.text = "In call"
+            topStatusBadge.text = "IN CALL"
             topStatusBadge.setTextColor(getColor(R.color.call_green))
 
-            viewInCall.visibility = View.VISIBLE
+            if (!wasCallActive) {
+                viewInCall.visibility = View.VISIBLE
+                animateViewEntrance(viewInCall)
+                startPulseAnimations()
+            }
+            wasCallActive = true
+
             viewDialer.visibility = View.GONE
             viewRecents.visibility = View.GONE
             viewContacts.visibility = View.GONE
@@ -1430,9 +1611,9 @@ class MainActivity : AppCompatActivity() {
             inCallAvatarText.background = AvatarHelper.createAvatarDrawable(displayName)
 
             inCallStatusText.text = when (callState) {
-                SipEngine.CallState.CALLING -> "Calling..."
-                SipEngine.CallState.RINGING -> "Ringing..."
-                SipEngine.CallState.CONNECTED -> "Connected"
+                SipEngine.CallState.CALLING -> "CALLING..."
+                SipEngine.CallState.RINGING -> "RINGING..."
+                SipEngine.CallState.CONNECTED -> "CONNECTED"
                 else -> ""
             }
 
@@ -1441,39 +1622,44 @@ class MainActivity : AppCompatActivity() {
             inCallTimerText.text = String.format(Locale.ROOT, "%02d:%02d", mins, secs)
 
             val diag = callController.rtpDiagnostics.value
-            val align = if (diag.isOctetAligned) "Octet-Aligned" else "Bandwidth-Efficient"
-            inCallCodecBadge.text = "${diag.currentCodec} ${diag.sampleRate / 1000}kHz • $align"
+            val align = if (diag.isOctetAligned) "Octet-Aligned" else "Bandwidth-Eff."
+            inCallCodecBadge.text = "${diag.currentCodec} ${diag.sampleRate / 1000}kHz · $align"
 
             val isMuted = callController.isMuted.value
             (btnInCallMute as? ViewGroup)?.getChildAt(0)?.setBackgroundResource(if (isMuted) R.drawable.bg_in_call_control_active else R.drawable.bg_in_call_control)
             textInCallMute.text = if (isMuted) "Unmute" else "Mute"
-            textInCallMute.setTextColor(getColor(if (isMuted) R.color.white else R.color.in_call_text_secondary))
-            iconInCallMute.setColorFilter(getColor(if (isMuted) R.color.black else R.color.white))
+            textInCallMute.setTextColor(getColor(if (isMuted) R.color.in_call_text_primary else R.color.in_call_text_secondary))
+            iconInCallMute.setColorFilter(getColor(if (isMuted) R.color.in_call_active_icon else R.color.in_call_text_primary))
 
             val isSpeaker = callController.isSpeakerOn.value
             (btnInCallSpeaker as? ViewGroup)?.getChildAt(0)?.setBackgroundResource(if (isSpeaker) R.drawable.bg_in_call_control_active else R.drawable.bg_in_call_control)
             textInCallSpeaker.text = if (isSpeaker) "Earpiece" else "Speaker"
-            textInCallSpeaker.setTextColor(getColor(if (isSpeaker) R.color.white else R.color.in_call_text_secondary))
-            iconInCallSpeaker.setColorFilter(getColor(if (isSpeaker) R.color.black else R.color.white))
+            textInCallSpeaker.setTextColor(getColor(if (isSpeaker) R.color.in_call_text_primary else R.color.in_call_text_secondary))
+            iconInCallSpeaker.setColorFilter(getColor(if (isSpeaker) R.color.in_call_active_icon else R.color.in_call_text_primary))
 
             val isBt = callController.audioManagerHelper.currentRoute == AudioRoute.BLUETOOTH
             (btnInCallBluetooth as? ViewGroup)?.getChildAt(0)?.setBackgroundResource(if (isBt) R.drawable.bg_in_call_control_active else R.drawable.bg_in_call_control)
-            textInCallBluetooth.setTextColor(getColor(if (isBt) R.color.white else R.color.in_call_text_secondary))
-            iconInCallBluetooth.setColorFilter(getColor(if (isBt) R.color.black else R.color.white))
+            textInCallBluetooth.text = if (isBt) "BT On" else "Bluetooth"
+            textInCallBluetooth.setTextColor(getColor(if (isBt) R.color.in_call_text_primary else R.color.in_call_text_secondary))
+            iconInCallBluetooth.setColorFilter(getColor(if (isBt) R.color.in_call_active_icon else R.color.in_call_text_primary))
 
             val isHeld = callController.isHeld.value
             (btnInCallHold as? ViewGroup)?.getChildAt(0)?.setBackgroundResource(if (isHeld) R.drawable.bg_in_call_control_active else R.drawable.bg_in_call_control)
             textInCallHold.text = if (isHeld) "Unhold" else "Hold"
-            textInCallHold.setTextColor(getColor(if (isHeld) R.color.white else R.color.in_call_text_secondary))
-            findViewById<ImageView>(R.id.iconInCallHold)?.setColorFilter(getColor(if (isHeld) R.color.black else R.color.white))
+            textInCallHold.setTextColor(getColor(if (isHeld) R.color.in_call_text_primary else R.color.in_call_text_secondary))
+            findViewById<ImageView>(R.id.iconInCallHold)?.setColorFilter(getColor(if (isHeld) R.color.in_call_active_icon else R.color.in_call_text_primary))
         } else {
-            viewInCall.visibility = View.GONE
-            if (incomingCallCard.visibility == View.VISIBLE && callState != SipEngine.CallState.RINGING) {
-                incomingCallCard.visibility = View.GONE
-            }
-            if (viewVoiceServiceSetup.visibility != View.VISIBLE && viewDiagnostics.visibility != View.VISIBLE) {
+            if (wasCallActive) {
+                wasCallActive = false
+                stopPulseAnimations()
+                viewInCall.visibility = View.GONE
+                inCallDtmfDigitsText.text = ""
+                inCallDtmfContainer.visibility = View.GONE
                 bottomNavBar.visibility = View.VISIBLE
                 switchTab(currentActiveTab)
+            }
+            if (incomingCallCard.visibility == View.VISIBLE && callState != SipEngine.CallState.RINGING) {
+                incomingCallCard.visibility = View.GONE
             }
         }
 
@@ -1537,8 +1723,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateProviderUi() {
         val isJio = callController.activeProvider.type == ProviderType.JIO_FIBER
-        val activeBg = R.drawable.bg_nav_pill
-        val activeColor = getColor(R.color.call_green)
+        val activeBg = R.drawable.bg_segmented_active
+        val activeColor = getColor(R.color.accent_primary)
         val inactiveColor = getColor(R.color.text_secondary)
 
         if (isJio) {

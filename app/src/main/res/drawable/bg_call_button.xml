@@ -2,8 +2,9 @@
 <ripple xmlns:android="http://schemas.android.com/apk/res/android"
     android:color="@color/call_green_dark">
     <item>
-        <shape android:shape="oval">
+        <shape android:shape="rectangle">
             <solid android:color="@color/call_green" />
+            <corners android:radius="36dp" />
         </shape>
     </item>
 </ripple>
