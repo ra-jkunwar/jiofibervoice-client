@@ -3,31 +3,18 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Subtle outer signal ring -->
+    <!-- Whisper precision dial ring -->
     <path
-        android:strokeColor="#5522C58B"
-        android:strokeWidth="1.6"
+        android:strokeColor="#2BFFFFFF"
+        android:strokeWidth="1.0"
         android:fillColor="#00000000"
-        android:pathData="M54,54m-31,0a31,31 0,1 1,62 0a31,31 0,1 1,-62 0"/>
-    <!-- Signal Jade core disc -->
+        android:pathData="M54,54m-29,0a29,29 0,1 1,58 0a29,29 0,1 1,-58 0"/>
+    <!-- Pure ivory handset -->
     <path
-        android:fillColor="#FF0E7C55"
-        android:pathData="M54,54m-25,0a25,25 0,1 1,50 0a25,25 0,1 1,-50 0"/>
-    <!-- Warm Ivory handset glyph -->
+        android:fillColor="#FFF7F6F2"
+        android:pathData="M62.5,58.8c-1.1,0 -2.18,-0.18 -3.18,-0.5 -0.32,-0.11 -0.66,-0.03 -0.92,0.22l-1.98,1.98c-2.55,-1.3 -4.64,-3.38 -5.94,-5.93l1.98,-1.98c0.25,-0.25 0.33,-0.6 0.22,-0.92 -0.32,-0.99 -0.5,-2.07 -0.5,-3.18 0,-0.51 -0.41,-0.92 -0.92,-0.92h-3.04c-0.51,0 -1.04,0.41 -1.04,0.92 0,8.45 6.88,15.33 15.32,15.33 0.51,0 0.93,-0.41 0.93,-0.92v-3.17c0,-0.51 -0.42,-0.93 -0.93,-0.93z"/>
+    <!-- Iconic Leica Vermilion signal dot -->
     <path
-        android:fillColor="#FFF5F2EB"
-        android:pathData="M62.4,59.1c-1.1,0 -2.2,-0.18 -3.2,-0.51 -0.32,-0.11 -0.67,-0.03 -0.92,0.22l-2.0,2.0c-2.56,-1.3 -4.66,-3.4 -5.97,-5.96l1.99,-2.0c0.25,-0.25 0.33,-0.6 0.23,-0.92 -0.32,-1.0 -0.5,-2.08 -0.5,-3.2 0,-0.52 -0.42,-0.93 -0.93,-0.93h-3.06c-0.52,0 -1.05,0.42 -1.05,0.93 0,8.5 6.92,15.42 15.41,15.42 0.52,0 0.94,-0.42 0.94,-0.93v-3.19c0,-0.52 -0.42,-0.93 -0.94,-0.93z"/>
-    <!-- Crisp acoustic waves -->
-    <path
-        android:strokeColor="#FFF5F2EB"
-        android:strokeWidth="2.1"
-        android:strokeLineCap="round"
-        android:fillColor="#00000000"
-        android:pathData="M62,45.5a8.5,8.5 0,0 1 6.5,6.5"/>
-    <path
-        android:strokeColor="#99F5F2EB"
-        android:strokeWidth="1.9"
-        android:strokeLineCap="round"
-        android:fillColor="#00000000"
-        android:pathData="M63,40.8a13,13 0,0 1 10.2,10.2"/>
+        android:fillColor="#FFFF4D33"
+        android:pathData="M66.5,41.5m-4.2,0a4.2,4.2 0,1 1,8.4 0a4.2,4.2 0,1 1,-8.4 0"/>
 </vector>

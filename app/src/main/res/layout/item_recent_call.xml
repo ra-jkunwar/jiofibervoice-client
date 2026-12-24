@@ -4,36 +4,36 @@
     android:layout_height="wrap_content"
     android:orientation="horizontal"
     android:gravity="center_vertical"
-    android:minHeight="72dp"
-    android:paddingStart="20dp"
+    android:minHeight="68dp"
+    android:paddingStart="24dp"
     android:paddingEnd="16dp"
     android:paddingTop="12dp"
     android:paddingBottom="12dp"
     android:background="?android:attr/selectableItemBackground">
 
     <FrameLayout
-        android:layout_width="48dp"
-        android:layout_height="48dp"
+        android:layout_width="42dp"
+        android:layout_height="42dp"
         android:layout_marginEnd="16dp">
 
         <ImageView
             android:id="@+id/recentAvatarImage"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
+            android:layout_width="42dp"
+            android:layout_height="42dp"
             android:scaleType="centerCrop"
             android:visibility="gone"
             android:contentDescription="Contact avatar" />
 
         <TextView
             android:id="@+id/recentAvatarText"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
+            android:layout_width="42dp"
+            android:layout_height="42dp"
             android:gravity="center"
             android:text="AB"
             android:textColor="@color/white"
-            android:textSize="16sp"
+            android:textSize="14sp"
             android:fontFamily="sans-serif-medium"
-            android:letterSpacing="0.04" />
+            android:letterSpacing="0.06" />
     </FrameLayout>
 
     <LinearLayout
@@ -41,7 +41,7 @@
         android:layout_height="wrap_content"
         android:layout_weight="1"
         android:orientation="vertical"
-        android:layout_marginEnd="12dp">
+        android:layout_marginEnd="8dp">
 
         <TextView
             android:id="@+id/recentTitleText"
@@ -51,6 +51,7 @@
             android:textColor="@color/text_primary"
             android:textSize="16sp"
             android:fontFamily="sans-serif-medium"
+            android:letterSpacing="-0.01"
             android:fontFeatureSettings="tnum"
             android:singleLine="true"
             android:ellipsize="end" />
@@ -60,23 +61,23 @@
             android:layout_height="wrap_content"
             android:orientation="horizontal"
             android:gravity="center_vertical"
-            android:layout_marginTop="4dp">
+            android:layout_marginTop="2dp">
 
             <ImageView
                 android:id="@+id/recentTypeIcon"
-                android:layout_width="14dp"
-                android:layout_height="14dp"
+                android:layout_width="13dp"
+                android:layout_height="13dp"
                 android:src="@drawable/ic_call_outgoing"
                 android:contentDescription="Call Type"
-                android:layout_marginEnd="6dp" />
+                android:layout_marginEnd="5dp" />
 
             <TextView
                 android:id="@+id/recentSubtitleText"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Outgoing • 00:42 • 15:30"
-                android:textColor="@color/text_secondary"
-                android:textSize="12sp"
+                android:text="Outgoing · 00:42 · 15:30"
+                android:textColor="@color/text_muted"
+                android:textSize="13sp"
                 android:fontFeatureSettings="tnum"
                 android:singleLine="true"
                 android:ellipsize="end" />
@@ -87,9 +88,9 @@
         android:id="@+id/recentCallBtn"
         android:layout_width="44dp"
         android:layout_height="44dp"
-        android:padding="11dp"
+        android:padding="12dp"
         android:src="@drawable/ic_phone_call"
-        android:tint="@color/call_green"
+        android:tint="@color/text_muted"
         android:contentDescription="Call"
         android:background="@drawable/bg_circle_button" />
 </LinearLayout>

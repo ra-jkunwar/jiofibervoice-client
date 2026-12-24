@@ -1,68 +1,67 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Warm Alabaster Paper & Graphite Palette — Light Theme -->
-    <!-- Surfaces & Neutrals -->
-    <color name="bg_main">#F6F4EF</color>
-    <color name="header_bg">#F6F4EF</color>
-    <color name="surface_card">#FFFFFF</color>
-    <color name="surface_card_subtle">#EFECE5</color>
-    <color name="surface_button">#EDE9E0</color>
-    <color name="surface_button_pressed">#DFD9CD</color>
-    <color name="surface_stroke">#DDD7CA</color>
-    <color name="surface_divider">#E6E1D8</color>
-    <color name="nav_bg">#FAF9F5</color>
-    <color name="nav_pill_active">#E3F1EB</color>
+    <!-- Gallery Porcelain — Ultra-Minimal Swiss Light Palette -->
+    <color name="bg_main">#FCFBFA</color>
+    <color name="header_bg">#00000000</color>
+    <color name="surface_card">#F4F3F0</color>
+    <color name="surface_card_subtle">#0C0A0A09</color>
+    <color name="surface_button">#0A0A0A09</color>
+    <color name="surface_button_pressed">#180A0A09</color>
+    <color name="surface_stroke">#160A0A09</color>
+    <color name="surface_divider">#140A0A09</color>
+    <color name="nav_bg">#F7FCFBFA</color>
+    <color name="nav_pill_active">#00000000</color>
 
-    <!-- Typography (WCAG 2.2 AA+ Verified) -->
-    <color name="text_primary">#161513</color>
-    <color name="text_secondary">#5E584E</color>
-    <color name="text_muted">#7A7368</color>
+    <!-- Ink Hierarchy (WCAG 2.2 AA+) -->
+    <color name="text_primary">#0A0A09</color>
+    <color name="text_secondary">#5E5C57</color>
+    <color name="text_muted">#76736D</color>
     <color name="text_on_accent">#FFFFFF</color>
 
-    <!-- Primary Accent (Deep Forest Signal) -->
-    <color name="accent_primary">#0E7C55</color>
-    <color name="accent_primary_dark">#095D40</color>
-    <color name="accent_container">#D7EEE4</color>
+    <!-- Monochrome Hero Accent + Surgical Signal Vermilion -->
+    <color name="accent_primary">#0A0A09</color>
+    <color name="accent_primary_dark">#262522</color>
+    <color name="accent_container">#100A0A09</color>
 
-    <!-- Supporting Accent (Warm Terracotta Copper) -->
-    <color name="accent_secondary">#B8611B</color>
-    <color name="accent_secondary_dark">#934A12</color>
+    <color name="accent_secondary">#E6391E</color>
+    <color name="accent_secondary_dark">#BD2B14</color>
 
-    <!-- Semantic Phone Action Colors -->
-    <color name="call_green">#0E7C55</color>
-    <color name="call_green_dark">#095D40</color>
-    <color name="hangup_red">#C82838</color>
-    <color name="hangup_red_dark">#9E1C2A</color>
-    <color name="warning_amber">#B86A14</color>
-    <color name="warning_amber_dark">#93520D</color>
+    <!-- Semantic Telephony Colors -->
+    <color name="call_green">#15A35F</color>
+    <color name="call_green_dark">#0D7A45</color>
+    <color name="hangup_red">#E6352B</color>
+    <color name="hangup_red_dark">#B8251D</color>
+    <color name="warning_amber">#D17A0A</color>
+    <color name="warning_amber_dark">#A35E06</color>
 
-    <!-- Dedicated Pill/Chip Surfaces -->
-    <color name="status_pill_green_bg">#E3F1EB</color>
-    <color name="status_pill_amber_bg">#F7EBD7</color>
-    <color name="status_pill_red_bg">#F9E3E5</color>
-    <color name="danger_container">#FBE7E9</color>
-    <color name="graphite_cta">#161513</color>
-    <color name="graphite_cta_pressed">#2F2D29</color>
-    <color name="icon_badge_bg">#EFECE5</color>
+    <!-- Dedicated Surfaces -->
+    <color name="status_pill_green_bg">#00000000</color>
+    <color name="status_pill_amber_bg">#00000000</color>
+    <color name="status_pill_red_bg">#00000000</color>
+    <color name="danger_container">#14E6352B</color>
+    <color name="graphite_cta">#0A0A09</color>
+    <color name="graphite_cta_pressed">#2B2A27</color>
+    <color name="icon_badge_bg">#00000000</color>
+    <color name="signal_dot">#E6391E</color>
 
-    <!-- In-Call Immersive Studio Dark Surfaces -->
-    <color name="in_call_bg">#0C0C0B</color>
-    <color name="in_call_bg_glow">#1A2B24</color>
-    <color name="in_call_surface">#1E1D1A</color>
-    <color name="in_call_surface_pressed">#2F2D28</color>
-    <color name="in_call_surface_stroke">#33F5F2EB</color>
-    <color name="in_call_pill_bg">#1B2A24</color>
-    <color name="in_call_pill_stroke">#2C4E3F</color>
-    <color name="in_call_active_fill">#F5F2EB</color>
-    <color name="in_call_active_icon">#141311</color>
-    <color name="in_call_text_primary">#F5F2EB</color>
-    <color name="in_call_text_secondary">#A39D92</color>
-    <color name="in_call_pulse_ring">#3D22C58B</color>
+    <!-- In-Call Pure OLED Abyss Surfaces -->
+    <color name="in_call_bg">#000000</color>
+    <color name="in_call_bg_glow">#11241C</color>
+    <color name="in_call_surface">#1EFFFFFF</color>
+    <color name="in_call_surface_pressed">#38FFFFFF</color>
+    <color name="in_call_surface_stroke">#1AFFFFFF</color>
+    <color name="in_call_pill_bg">#18FFFFFF</color>
+    <color name="in_call_pill_stroke">#20FFFFFF</color>
+    <color name="in_call_active_fill">#FFFFFF</color>
+    <color name="in_call_active_icon">#050505</color>
+    <color name="in_call_text_primary">#F7F6F2</color>
+    <color name="in_call_text_secondary">#A09E98</color>
+    <color name="in_call_pulse_ring">#331AC477</color>
 
     <!-- Base Constants -->
     <color name="white">#FFFFFF</color>
     <color name="black">#000000</color>
-    <color name="charcoal_dark">#0E0E0D</color>
-    <color name="charcoal_nav">#131210</color>
-    <color name="charcoal_light">#1D1C19</color>
+    <color name="charcoal_dark">#000000</color>
+    <color name="charcoal_nav">#070707</color>
+    <color name="charcoal_light">#141414</color>
 </resources>

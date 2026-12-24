@@ -2,29 +2,29 @@
 <resources>
     <style name="AppTheme" parent="Theme.AppCompat.DayNight.NoActionBar">
         <item name="android:fontFamily">sans-serif</item>
-        <item name="android:colorAccent">@color/accent_primary</item>
+        <item name="android:colorAccent">@color/accent_secondary</item>
         <item name="android:colorPrimary">@color/bg_main</item>
         <item name="android:windowBackground">@color/bg_main</item>
-        <item name="android:navigationBarColor">@color/nav_bg</item>
-        <item name="android:statusBarColor">@color/bg_main</item>
+        <item name="android:navigationBarColor">@color/bg_main</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowLightNavigationBar">true</item>
-        <item name="android:colorEdgeEffect">@color/surface_stroke</item>
+        <item name="android:colorEdgeEffect">@color/surface_divider</item>
     </style>
 
     <style name="DialKeyText">
         <item name="android:textColor">@color/text_primary</item>
-        <item name="android:textSize">30sp</item>
-        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:textSize">34sp</item>
+        <item name="android:fontFamily">sans-serif-light</item>
         <item name="android:fontFeatureSettings">tnum</item>
         <item name="android:includeFontPadding">false</item>
     </style>
 
     <style name="DialKeySubText">
-        <item name="android:textColor">@color/text_secondary</item>
+        <item name="android:textColor">@color/text_muted</item>
         <item name="android:textSize">10sp</item>
         <item name="android:fontFamily">sans-serif-medium</item>
-        <item name="android:letterSpacing">0.16</item>
+        <item name="android:letterSpacing">0.20</item>
         <item name="android:includeFontPadding">false</item>
         <item name="android:layout_marginTop">1dp</item>
     </style>
@@ -33,9 +33,8 @@
         <item name="android:layout_width">match_parent</item>
         <item name="android:layout_height">wrap_content</item>
         <item name="android:textColor">@color/text_muted</item>
-        <item name="android:textSize">11sp</item>
-        <item name="android:fontFamily">monospace</item>
-        <item name="android:textStyle">bold</item>
-        <item name="android:letterSpacing">0.14</item>
+        <item name="android:textSize">12sp</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:letterSpacing">0.01</item>
     </style>
 </resources>
