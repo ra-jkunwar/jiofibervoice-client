@@ -20,7 +20,7 @@
 
     <application
         android:theme="@style/AppTheme"
-        android:label="Voice Dialer"
+        android:label="Vani"
         android:icon="@drawable/ic_launcher"
         android:allowBackup="false"
         android:supportsRtl="true">

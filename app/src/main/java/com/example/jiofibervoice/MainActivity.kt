@@ -13,7 +13,6 @@ import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
-import android.graphics.Paint
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -22,7 +21,11 @@ import android.os.IBinder
 import android.os.Looper
 import android.provider.ContactsContract
 import android.text.Editable
+import android.text.InputType
+import android.text.Spannable
+import android.text.SpannableString
 import android.text.TextWatcher
+import android.text.style.ForegroundColorSpan
 import android.util.TypedValue
 import android.view.HapticFeedbackConstants
 import android.view.LayoutInflater
@@ -67,6 +70,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var ambientMeshInCall: AmbientMeshView
 
     // Top Navigation & Status Indicator
+    private lateinit var topAppTitle: TextView
     private lateinit var layoutStatusContainer: View
     private lateinit var viewStatusDot: View
     private lateinit var topStatusBadge: TextView
@@ -94,7 +98,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var viewContacts: View
     private lateinit var viewSettings: View
     private lateinit var viewVoiceServiceSetup: ScrollView
+    private lateinit var viewVoiceServiceSetupInner: View
     private lateinit var viewDiagnostics: ScrollView
+    private lateinit var viewDiagnosticsInner: View
+    private lateinit var viewSettingsInner: View
+    private lateinit var btnQuickReconnect: Button
     private lateinit var viewInCallFrame: View
     private lateinit var viewInCall: View
 
@@ -169,6 +177,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var logsScrollView: ScrollView
 
     // 5. In-Call Overlay Views
+    private lateinit var inCallStageContainer: View
+    private lateinit var inCallConferenceBar: View
+    private lateinit var inCallConferenceSummary: TextView
+    private lateinit var btnConfSwap: Button
+    private lateinit var btnConfMerge: Button
+    private lateinit var btnConfEndSecondary: Button
+    private lateinit var btnHideDtmf: View
+    private lateinit var btnInCallAdd: View
     private lateinit var inCallWaveformOrb: WaveformOrbView
     private lateinit var inCallAvatarText: TextView
     private lateinit var inCallContactName: TextView
@@ -285,15 +301,10 @@ class MainActivity : AppCompatActivity() {
         refreshContactsList()
         refreshStoredAccountSummary()
 
-        // If resuming after being offline in the background, reconnect cleanly
-        val timeSinceStart = System.currentTimeMillis() - lastServiceStartTimeMs
-        if (timeSinceStart > 5000L && 
-            (callController.registrationState.value == SipEngine.RegistrationState.UNREGISTERED || 
-             callController.registrationState.value == SipEngine.RegistrationState.FAILED)) {
-            val cfg = SipConfig.loadFromPrefs(this)
-            if (cfg != null) {
-                ensureServiceStarted()
-            }
+        // Always ensure SIP session is healthy when reopening app (zero cache-clear needed)
+        val cfg = SipConfig.loadFromPrefs(this)
+        if (cfg != null) {
+            callController.ensureConnected()
         }
     }
 
@@ -344,6 +355,15 @@ class MainActivity : AppCompatActivity() {
     private fun initViews() {
         rootLayout = findViewById(R.id.rootLayout)
         topAppBar = findViewById(R.id.topAppBar)
+        topAppTitle = findViewById(R.id.topAppTitle)
+        val brand = SpannableString("vani.").apply {
+            setSpan(
+                ForegroundColorSpan(getColor(R.color.signal_dot)),
+                4, 5,
+                Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
+        }
+        topAppTitle.text = brand
         ambientMeshMain = findViewById(R.id.ambientMeshMain)
         ambientMeshInCall = findViewById(R.id.ambientMeshInCall)
         ambientMeshMain.mode = AmbientMeshView.Mode.DIALER
@@ -378,7 +398,11 @@ class MainActivity : AppCompatActivity() {
         viewContacts = findViewById(R.id.viewContacts)
         viewSettings = findViewById(R.id.viewSettings)
         viewVoiceServiceSetup = findViewById(R.id.viewVoiceServiceSetup)
+        viewVoiceServiceSetupInner = findViewById(R.id.viewVoiceServiceSetupInner)
         viewDiagnostics = findViewById(R.id.viewDiagnostics)
+        viewDiagnosticsInner = findViewById(R.id.viewDiagnosticsInner)
+        viewSettingsInner = findViewById(R.id.viewSettingsInner)
+        btnQuickReconnect = findViewById(R.id.btnQuickReconnect)
         viewInCallFrame = findViewById(R.id.viewInCallFrame)
         viewInCall = findViewById(R.id.viewInCall)
 
@@ -446,6 +470,14 @@ class MainActivity : AppCompatActivity() {
         btnClearLogs = findViewById(R.id.btnClearLogs)
         logsScrollView = findViewById(R.id.logsScrollView)
 
+        inCallStageContainer = findViewById(R.id.inCallStageContainer)
+        inCallConferenceBar = findViewById(R.id.inCallConferenceBar)
+        inCallConferenceSummary = findViewById(R.id.inCallConferenceSummary)
+        btnConfSwap = findViewById(R.id.btnConfSwap)
+        btnConfMerge = findViewById(R.id.btnConfMerge)
+        btnConfEndSecondary = findViewById(R.id.btnConfEndSecondary)
+        btnHideDtmf = findViewById(R.id.btnHideDtmf)
+        btnInCallAdd = findViewById(R.id.btnInCallAdd)
         inCallWaveformOrb = findViewById(R.id.inCallWaveformOrb)
         inCallAvatarText = findViewById(R.id.inCallAvatarText)
         inCallContactName = findViewById(R.id.inCallContactName)
@@ -513,11 +545,14 @@ class MainActivity : AppCompatActivity() {
                 systemBars.bottom + (24 * density).toInt()
             )
 
-            // Dynamic bottom inset padding for lists and sub-screens so content is never obscured
+            // Preserve horizontal and top padding on ScrollView inner containers so nothing clips
             val bottomPadding = systemBars.bottom
-            viewVoiceServiceSetup.setPadding(0, 0, 0, bottomPadding)
-            viewDiagnostics.setPadding(0, 0, 0, bottomPadding)
-            viewSettings.setPadding(0, 0, 0, bottomPadding)
+            val hPad = (24 * density).toInt()
+            val topPad = (12 * density).toInt()
+            val baseBottom = (28 * density).toInt()
+            viewVoiceServiceSetupInner.setPadding(hPad, topPad, hPad, baseBottom + bottomPadding)
+            viewDiagnosticsInner.setPadding(hPad, topPad, hPad, baseBottom + bottomPadding)
+            viewSettingsInner.setPadding(0, topPad, 0, baseBottom + bottomPadding)
             recentsListView.setPadding(0, 0, 0, bottomPadding)
             contactsListView.setPadding(0, 0, 0, bottomPadding)
 
@@ -584,10 +619,11 @@ class MainActivity : AppCompatActivity() {
             it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
             val cfg = SipConfig.loadFromPrefs(this)
             if (cfg != null) {
-                Toast.makeText(this, "Reconnecting voice service...", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Reconnecting Vani...", Toast.LENGTH_SHORT).show()
                 ensureServiceStarted()
+                callController.forceReconnect("Status tap")
             } else {
-                Toast.makeText(this, "Please pair with Jio gateway in Settings", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Pair your Jio gateway in Settings", Toast.LENGTH_SHORT).show()
                 switchTab(3)
             }
         }
@@ -1216,7 +1252,7 @@ class MainActivity : AppCompatActivity() {
         layoutBgCallingRow.setOnClickListener {
             AlertDialog.Builder(this)
                 .setTitle("Background Calling")
-                .setMessage("Voice Dialer runs an active Foreground Service during calls so your audio and microphone transmission continue uninterrupted when you switch apps or lock your screen.")
+                .setMessage("Vani runs an active Foreground Service during calls so your audio and microphone continue uninterrupted when you switch apps or lock your screen. When Wi-Fi returns or the app reopens, Vani automatically re-registers without clearing data.")
                 .setPositiveButton("OK", null)
                 .show()
         }
@@ -1277,11 +1313,23 @@ class MainActivity : AppCompatActivity() {
 
         updateProviderUi()
 
+        btnQuickReconnect.setOnClickListener {
+            val cfg = SipConfig.loadFromPrefs(this)
+            if (cfg != null) {
+                ensureServiceStarted()
+                callController.forceReconnect("Settings quick reconnect")
+                Toast.makeText(this, "Refreshing SIP session...", Toast.LENGTH_SHORT).show()
+            } else {
+                showSubScreen(viewVoiceServiceSetup)
+            }
+        }
+
         btnReconnectService.setOnClickListener {
             val cfg = SipConfig.loadFromPrefs(this)
             if (cfg != null) {
                 ensureServiceStarted()
-                Toast.makeText(this, "Reconnecting...", Toast.LENGTH_SHORT).show()
+                callController.forceReconnect("Setup reconnect button")
+                Toast.makeText(this, "Refreshing SIP session...", Toast.LENGTH_SHORT).show()
             } else {
                 Toast.makeText(this, "No saved profile. Please pair below.", Toast.LENGTH_SHORT).show()
             }
@@ -1475,6 +1523,7 @@ class MainActivity : AppCompatActivity() {
         attachTactilePress(btnInCallBluetooth, pressedScale = 0.92f)
         attachTactilePress(btnInCallHold, pressedScale = 0.92f)
         attachTactilePress(btnInCallKeypad, pressedScale = 0.92f)
+        attachTactilePress(btnInCallAdd, pressedScale = 0.92f)
         attachTactilePress(btnInCallMore, pressedScale = 0.92f)
         attachTactilePress(btnInCallEnd, pressedScale = 0.92f)
         attachTactilePress(btnAnswerCall, pressedScale = 0.93f)
@@ -1516,8 +1565,31 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnInCallKeypad.setOnClickListener {
-            val isVis = inCallDtmfContainer.visibility == View.VISIBLE
-            inCallDtmfContainer.visibility = if (isVis) View.GONE else View.VISIBLE
+            val showDtmf = inCallDtmfContainer.visibility != View.VISIBLE
+            inCallDtmfContainer.visibility = if (showDtmf) View.VISIBLE else View.GONE
+            inCallStageContainer.visibility = if (showDtmf) View.GONE else View.VISIBLE
+        }
+
+        btnHideDtmf.setOnClickListener {
+            inCallDtmfContainer.visibility = View.GONE
+            inCallStageContainer.visibility = View.VISIBLE
+        }
+
+        btnInCallAdd.setOnClickListener {
+            showAddParticipantDialog()
+        }
+
+        btnConfSwap.setOnClickListener {
+            callController.swapCalls()
+        }
+
+        btnConfMerge.setOnClickListener {
+            callController.mergeConference()
+            Toast.makeText(this, "Merging calls into conference...", Toast.LENGTH_SHORT).show()
+        }
+
+        btnConfEndSecondary.setOnClickListener {
+            callController.endSecondaryCall()
         }
 
         btnInCallMore.setOnClickListener {
@@ -1577,13 +1649,33 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun showAddParticipantDialog() {
+        val input = EditText(this).apply {
+            hint = "Enter phone number"
+            inputType = InputType.TYPE_CLASS_PHONE
+            setPadding(48, 36, 48, 36)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Add call")
+            .setMessage("Line 1 will be placed on hold while dialing the 2nd participant.")
+            .setView(input)
+            .setPositiveButton("Call") { _, _ ->
+                val target = input.text.toString().trim()
+                if (target.isNotEmpty()) {
+                    callController.addCall(target)
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
     private fun performWithMicPermission(action: () -> Unit) {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             action()
         } else {
             AlertDialog.Builder(this)
                 .setTitle("Microphone Permission Required")
-                .setMessage("Voice Dialer requires microphone access to transmit your voice during phone calls.")
+                .setMessage("Vani requires microphone access to transmit your voice during phone calls.")
                 .setPositiveButton("Grant Permission") { _, _ ->
                     pendingMicAction = action
                     requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_CODE_MIC)
@@ -1657,10 +1749,37 @@ class MainActivity : AppCompatActivity() {
             inCallAvatarText.text = AvatarHelper.getInitials(displayName)
             inCallAvatarText.background = AvatarHelper.createAvatarDrawable(displayName)
 
-            inCallStatusText.text = when (callState) {
-                SipEngine.CallState.CALLING -> "Calling"
-                SipEngine.CallState.RINGING -> "Ringing"
-                SipEngine.CallState.CONNECTED -> "Connected"
+            val hasSec = callController.hasSecondaryCall.value
+            val isConf = callController.isConferenceActive.value
+            val activeLine = callController.activeLineIndex.value
+            val secNum = callController.secondaryRemoteNumber.value
+            val secName = callController.secondaryCallerName.value ?: secNum
+            val secState = callController.secondaryCallState.value
+
+            if (hasSec) {
+                inCallConferenceBar.visibility = View.VISIBLE
+                val secLabel = if (secState == SipEngine.CallState.CONNECTED) {
+                    if (isConf) "Conference · $displayName + $secName"
+                    else if (activeLine == 1) "Line 2 active · $secName (Line 1 held)"
+                    else "Line 1 active · Line 2 held ($secName)"
+                } else {
+                    "Line 2 ${secState.name.lowercase()} · $secName"
+                }
+                inCallConferenceSummary.text = secLabel
+                btnConfSwap.isEnabled = (secState == SipEngine.CallState.CONNECTED)
+                btnConfSwap.alpha = if (btnConfSwap.isEnabled) 1f else 0.45f
+                btnConfMerge.isEnabled = (secState == SipEngine.CallState.CONNECTED && !isConf)
+                btnConfMerge.alpha = if (btnConfMerge.isEnabled) 1f else 0.45f
+                btnConfMerge.text = if (isConf) "Merged" else "Merge"
+            } else {
+                inCallConferenceBar.visibility = View.GONE
+            }
+
+            inCallStatusText.text = when {
+                isConf -> "Conference"
+                callState == SipEngine.CallState.CALLING -> "Calling"
+                callState == SipEngine.CallState.RINGING -> "Ringing"
+                callState == SipEngine.CallState.CONNECTED -> "Connected"
                 else -> ""
             }
 
@@ -1710,6 +1829,8 @@ class MainActivity : AppCompatActivity() {
                 viewInCallFrame.visibility = View.GONE
                 inCallDtmfDigitsText.text = ""
                 inCallDtmfContainer.visibility = View.GONE
+                inCallStageContainer.visibility = View.VISIBLE
+                inCallConferenceBar.visibility = View.GONE
                 bottomNavBar.visibility = View.VISIBLE
                 updateSystemBarIconAppearance(forceDarkSurface = false)
                 switchTab(currentActiveTab)
@@ -1782,22 +1903,19 @@ class MainActivity : AppCompatActivity() {
         val activeColor = getColor(R.color.text_primary)
         val inactiveColor = getColor(R.color.text_muted)
 
-        btnProviderJio.background = null
-        btnProviderGeneric.background = null
-
         if (isJio) {
+            btnProviderJio.setBackgroundResource(R.drawable.bg_seg_selected)
             btnProviderJio.setTextColor(activeColor)
-            btnProviderJio.paintFlags = btnProviderJio.paintFlags or Paint.UNDERLINE_TEXT_FLAG
+            btnProviderGeneric.background = null
             btnProviderGeneric.setTextColor(inactiveColor)
-            btnProviderGeneric.paintFlags = btnProviderGeneric.paintFlags and Paint.UNDERLINE_TEXT_FLAG.inv()
             layoutJioSettings.visibility = View.VISIBLE
             layoutGenericSettings.visibility = View.GONE
             textActiveProviderDesc.text = "Jio Fiber Voice · IMS SIP/TLS"
         } else {
+            btnProviderGeneric.setBackgroundResource(R.drawable.bg_seg_selected)
             btnProviderGeneric.setTextColor(activeColor)
-            btnProviderGeneric.paintFlags = btnProviderGeneric.paintFlags or Paint.UNDERLINE_TEXT_FLAG
+            btnProviderJio.background = null
             btnProviderJio.setTextColor(inactiveColor)
-            btnProviderJio.paintFlags = btnProviderJio.paintFlags and Paint.UNDERLINE_TEXT_FLAG.inv()
             layoutJioSettings.visibility = View.GONE
             layoutGenericSettings.visibility = View.VISIBLE
             textActiveProviderDesc.text = "Generic SIP Provider"

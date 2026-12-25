@@ -53,10 +53,36 @@ class JioVoiceProvider(
 
     override fun makeCall(targetNumber: String) {
         val cfg = SipConfig.loadFromPrefs(context)
-        if (cfg != null && sipEngine.registrationState != SipEngine.RegistrationState.REGISTERED) {
-            sipEngine.start(cfg)
+        if (cfg != null) {
+            sipEngine.ensureConnectedAndCall(cfg, targetNumber)
+        } else {
+            sipEngine.makeCall(targetNumber)
         }
-        sipEngine.makeCall(targetNumber)
+    }
+
+    fun ensureConnected() {
+        val cfg = SipConfig.loadFromPrefs(context) ?: return
+        sipEngine.ensureConnected(cfg)
+    }
+
+    fun forceReconnect(reason: String = "User/app resume") {
+        sipEngine.forceReconnect(reason)
+    }
+
+    fun addCall(targetNumber: String) {
+        sipEngine.addCall(targetNumber)
+    }
+
+    fun swapCalls() {
+        sipEngine.swapCalls()
+    }
+
+    fun mergeConference() {
+        sipEngine.mergeConference()
+    }
+
+    fun endSecondaryCall() {
+        sipEngine.endSecondaryCall()
     }
 
     override fun answerCall() {
@@ -88,10 +114,10 @@ class JioVoiceProvider(
     override fun isSpeakerOn(): Boolean = sipEngine.rtpEngine.isSpeakerOn
 
     override fun setHold(hold: Boolean) {
-        sipEngine.rtpEngine.isHeld = hold
+        sipEngine.setHold(hold)
     }
 
-    override fun isHeld(): Boolean = sipEngine.rtpEngine.isHeld
+    override fun isHeld(): Boolean = sipEngine.isCallHeld
 
     override fun getDiagnostics(): RtpDiagnostics = sipEngine.rtpEngine.getDiagnostics()
 
@@ -111,4 +137,26 @@ class JioVoiceProvider(
     override fun onSipLog(log: String) {
         listener?.onLog(log)
     }
+
+    override fun onConferenceStateChanged(
+        hasSecondary: Boolean,
+        secondaryNumber: String,
+        secondaryState: SipEngine.CallState,
+        isConference: Boolean,
+        activeLine: Int
+    ) {
+        (listener as? ConferenceStateListener)?.onConferenceStateChanged(
+            hasSecondary, secondaryNumber, secondaryState, isConference, activeLine
+        )
+    }
+}
+
+interface ConferenceStateListener {
+    fun onConferenceStateChanged(
+        hasSecondary: Boolean,
+        secondaryNumber: String,
+        secondaryState: SipEngine.CallState,
+        isConference: Boolean,
+        activeLine: Int
+    )
 }

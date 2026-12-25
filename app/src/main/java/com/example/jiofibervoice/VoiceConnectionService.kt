@@ -37,10 +37,10 @@ class VoiceConnectionService : ConnectionService() {
                         ComponentName(context, VoiceConnectionService::class.java),
                         PHONE_ACCOUNT_ID
                     )
-                    val account = PhoneAccount.builder(handle, "Voice Dialer")
+                    val account = PhoneAccount.builder(handle, "Vani")
                         .setCapabilities(PhoneAccount.CAPABILITY_SELF_MANAGED)
                         .setIcon(Icon.createWithResource(context, R.drawable.ic_phone_call))
-                        .setShortDescription("Voice Dialer Calling")
+                        .setShortDescription("Vani Calling")
                         .build()
                     telecomManager.registerPhoneAccount(account)
                     Log.d(TAG, "Successfully registered Telecom PhoneAccount")

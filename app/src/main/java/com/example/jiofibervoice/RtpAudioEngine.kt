@@ -65,6 +65,7 @@ class RtpAudioEngine(private val context: Context) {
 
     var isMuted: Boolean = false
     var isHeld: Boolean = false
+    var manageAudioMode: Boolean = true
     var isSpeakerOn: Boolean = false
         set(value) {
             field = value
@@ -191,11 +192,13 @@ class RtpAudioEngine(private val context: Context) {
             }
         }
 
-        try {
-            audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
-            audioManager.isSpeakerphoneOn = isSpeakerOn
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed setting audio mode: ${e.message}")
+        if (manageAudioMode) {
+            try {
+                audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+                audioManager.isSpeakerphoneOn = isSpeakerOn
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed setting audio mode: ${e.message}")
+            }
         }
 
         isRunning.set(true)
@@ -738,10 +741,12 @@ class RtpAudioEngine(private val context: Context) {
         amrCodec?.release()
         amrCodec = null
 
-        try {
-            audioManager.mode = AudioManager.MODE_NORMAL
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed resetting audio mode: ${e.message}")
+        if (manageAudioMode) {
+            try {
+                audioManager.mode = AudioManager.MODE_NORMAL
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed resetting audio mode: ${e.message}")
+            }
         }
         Log.i(TAG, "RTP Audio Engine stopped")
     }

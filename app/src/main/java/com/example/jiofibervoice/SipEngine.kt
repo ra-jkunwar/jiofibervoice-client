@@ -75,10 +75,54 @@ class SipEngine(private val context: Context) {
         fun onCallStateChanged(state: CallState, remoteNumber: String, message: String)
         fun onIncomingCall(callerNumber: String)
         fun onSipLog(log: String)
+        fun onConferenceStateChanged(
+            hasSecondary: Boolean,
+            secondaryNumber: String,
+            secondaryState: CallState,
+            isConference: Boolean,
+            activeLine: Int
+        ) {}
     }
+
+    private data class SecondaryCallLeg(
+        var callId: String = "",
+        var target: String = "",
+        var fromTag: String = "",
+        var toTag: String = "",
+        var toHeader: String = "",
+        var routeSet: List<String> = emptyList(),
+        var cseq: Long = 1L,
+        var inviteBranch: String = "",
+        var remoteContact: String = "",
+        var localRtpPort: Int = 0,
+        var remoteRtpPort: Int = 0,
+        var remoteRtpHost: String = "",
+        var remotePayload: Int = RtpAudioEngine.PAYLOAD_AMR_WB_BE,
+        var isOctetAligned: Boolean = false,
+        var state: CallState = CallState.IDLE,
+        var authAttempted: Boolean = false
+    )
 
     var listener: SipEventListener? = null
     val rtpEngine = RtpAudioEngine(context)
+    private val secondaryRtpEngine = RtpAudioEngine(context).apply { manageAudioMode = false }
+    private val secondaryLeg = SecondaryCallLeg()
+    @Volatile var isConferenceActive: Boolean = false
+        private set
+    @Volatile var activeLineIndex: Int = 0 // 0 = primary, 1 = secondary
+        private set
+    @Volatile var isCallHeld: Boolean = false
+        private set
+    private var primaryHeldBeforeMerge: Boolean = false
+    private var secondaryHeldBeforeMerge: Boolean = false
+
+    private var regAuthAttempted = false
+    private var regTimeoutRunnable: Runnable? = null
+    private var pendingCallTarget: String? = null
+    private var pendingCallExpireMs: Long = 0L
+    private var last403RetryMs: Long = 0L
+    private var lastBoundLocalIp: String = ""
+    private var lastRegisterSuccessMs: Long = 0L
 
     var registrationState = RegistrationState.UNREGISTERED
         private set
@@ -125,6 +169,7 @@ class SipEngine(private val context: Context) {
     private var reconnectAttempt = 0
     private var reconnectRunnable: Runnable? = null
     private var lastSocketActivityMs = System.currentTimeMillis()
+    private val isReconnecting = AtomicBoolean(false)
 
     private var toneGenerator: ToneGenerator? = null
 
@@ -133,6 +178,7 @@ class SipEngine(private val context: Context) {
         stopConnection()
         isRunning.set(true)
         reconnectAttempt = 0
+        last403RetryMs = 0L
 
         Thread({
             try {
@@ -146,6 +192,95 @@ class SipEngine(private val context: Context) {
                 }
             }
         }, "SipConnectThread").start()
+    }
+
+    /**
+     * Forces a fresh TLS socket and SIP registration without clearing stored credentials or cache.
+     * Safe to call on app resume, Wi-Fi reconnect, IP changes, or manual retry.
+     */
+    fun forceReconnect(reason: String = "Manual/network reconnect") {
+        val config = currentConfig ?: SipConfig.loadFromPrefs(context) ?: return
+        currentConfig = config
+        if (callState in listOf(CallState.CALLING, CallState.RINGING, CallState.CONNECTED)) {
+            log("Skipping forceReconnect while call is active ($callState)")
+            return
+        }
+        if (!isReconnecting.compareAndSet(false, true)) {
+            log("Reconnect already in progress, ignoring duplicate trigger ($reason)")
+            return
+        }
+
+        log("Forcing fresh SIP session ($reason)...")
+        reconnectRunnable?.let { mainHandler.removeCallbacks(it) }
+        regTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        reRegRunnable?.let { mainHandler.removeCallbacks(it) }
+        keepAliveRunnable?.let { mainHandler.removeCallbacks(it) }
+        reconnectAttempt = 0
+        isRunning.set(true)
+
+        Thread({
+            try {
+                closeSocketOnly()
+                try { readerThread?.interrupt() } catch (_: Exception) {}
+                readerThread = null
+                connectTls(config)
+                sendRegister(config)
+            } catch (e: Exception) {
+                Log.e(TAG, "forceReconnect failed: ${e.message}", e)
+                postRegState(RegistrationState.FAILED, "Reconnect failed: ${e.message}")
+                if (isRunning.get()) {
+                    scheduleReconnect()
+                }
+            } finally {
+                isReconnecting.set(false)
+            }
+        }, "SipForceReconnectThread").start()
+    }
+
+    /**
+     * Checks if the active SIP registration is alive and connected. If stale/offline/IP-changed,
+     * initiates an immediate non-destructive reconnect.
+     */
+    fun ensureConnected(config: SipConfig, currentLocalIp: String? = null) {
+        currentConfig = config
+        val socketDead = sslSocket == null || sslSocket!!.isClosed || !sslSocket!!.isConnected
+        val ipChanged = !currentLocalIp.isNullOrBlank() && lastBoundLocalIp.isNotBlank() && currentLocalIp != lastBoundLocalIp
+        val silentTooLong = (System.currentTimeMillis() - lastSocketActivityMs) > 65000L
+        val stuckRegistering = registrationState == RegistrationState.REGISTERING &&
+            (System.currentTimeMillis() - lastSocketActivityMs) > 15000L
+
+        if (socketDead || ipChanged || silentTooLong || stuckRegistering ||
+            registrationState == RegistrationState.UNREGISTERED ||
+            registrationState == RegistrationState.FAILED
+        ) {
+            val why = when {
+                ipChanged -> "Local IP changed ($lastBoundLocalIp -> $currentLocalIp)"
+                socketDead -> "TLS socket closed"
+                silentTooLong -> "Socket idle >65s"
+                stuckRegistering -> "REGISTER timed out"
+                else -> "State was $registrationState"
+            }
+            forceReconnect(why)
+        }
+    }
+
+    /**
+     * Queues an outgoing call if not yet registered and immediately initiates reconnect,
+     * dispatching the INVITE automatically once 200 OK REGISTER arrives.
+     */
+    fun ensureConnectedAndCall(config: SipConfig, targetNumber: String) {
+        currentConfig = config
+        val socketAlive = sslSocket != null && !sslSocket!!.isClosed && sslSocket!!.isConnected
+        if (registrationState == RegistrationState.REGISTERED && socketAlive) {
+            makeCall(targetNumber)
+            return
+        }
+
+        val normalized = normalizeDialNumber(targetNumber)
+        pendingCallTarget = normalized
+        pendingCallExpireMs = System.currentTimeMillis() + 12000L
+        postCallState(CallState.CALLING, normalized, "Reconnecting before dialing...")
+        forceReconnect("Pending outgoing call to $normalized")
     }
 
     private fun connectTls(config: SipConfig) {
@@ -170,9 +305,16 @@ class SipEngine(private val context: Context) {
         socketIn = s.inputStream
         socketOut = s.outputStream
         lastSocketActivityMs = System.currentTimeMillis()
+        lastBoundLocalIp = s.localAddress?.hostAddress ?: ""
         reconnectAttempt = 0
 
-        log("TLS Handshake completed successfully. Local endpoint: ${s.localAddress.hostAddress}:${s.localPort}")
+        // Fresh SIP registration dialog on every new TLS socket so Jio IMS cleanly replaces stale bindings
+        regCallId = randomHex(32)
+        regFromTag = randomHex(16)
+        regCSeq = 1L
+        regAuthAttempted = false
+
+        log("TLS Handshake completed successfully. Local endpoint: $lastBoundLocalIp:${s.localPort}")
         startReaderLoop()
         startKeepAlive()
     }
@@ -295,6 +437,12 @@ class SipEngine(private val context: Context) {
         val cseqMethod = msg.cseqMethod
         val code = msg.statusCode
 
+        // Route secondary conference leg responses separately
+        if (secondaryLeg.callId.isNotEmpty() && msg.callId == secondaryLeg.callId) {
+            handleSecondaryResponse(msg)
+            return
+        }
+
         when (cseqMethod) {
             "REGISTER" -> handleRegisterResponse(msg)
             "INVITE" -> handleInviteResponse(msg)
@@ -310,31 +458,132 @@ class SipEngine(private val context: Context) {
         }
     }
 
+    private fun handleSecondaryResponse(msg: SipMessage) {
+        val config = currentConfig ?: return
+        if (msg.cseqMethod != "INVITE") return
+        when (msg.statusCode) {
+            100 -> {
+                secondaryLeg.state = CallState.CALLING
+                notifyConferenceState()
+            }
+            180, 183 -> {
+                secondaryLeg.state = CallState.RINGING
+                if (!msg.toTag.isNullOrBlank()) secondaryLeg.toTag = msg.toTag!!
+                if (msg.to.isNotBlank()) secondaryLeg.toHeader = msg.to
+                if (msg.recordRouteList.isNotEmpty()) secondaryLeg.routeSet = msg.recordRouteList.reversed()
+                msg.contact?.let { secondaryLeg.remoteContact = it.substringAfter('<').substringBefore('>') }
+                notifyConferenceState()
+            }
+            200 -> {
+                if (!msg.toTag.isNullOrBlank()) secondaryLeg.toTag = msg.toTag!!
+                if (msg.to.isNotBlank()) secondaryLeg.toHeader = msg.to
+                if (msg.recordRouteList.isNotEmpty()) secondaryLeg.routeSet = msg.recordRouteList.reversed()
+                secondaryLeg.remoteContact = msg.contact?.substringAfter('<')?.substringBefore('>')
+                    ?: "sip:${secondaryLeg.target}@${config.realm}"
+
+                val remotePort = msg.sdpAudioPort ?: secondaryLeg.remoteRtpPort
+                val remoteIp = msg.sdpAudioIp ?: (if (secondaryLeg.remoteRtpHost.isNotEmpty()) secondaryLeg.remoteRtpHost else config.proxyHost)
+                val payload = msg.sdpAudioPayload ?: secondaryLeg.remotePayload
+                val isOctet = msg.isPayloadOctetAligned(payload)
+                secondaryLeg.remoteRtpPort = remotePort
+                secondaryLeg.remoteRtpHost = remoteIp
+                secondaryLeg.remotePayload = payload
+                secondaryLeg.isOctetAligned = isOctet
+
+                sendSecondaryAck(config, msg)
+                if (remotePort > 0) {
+                    secondaryRtpEngine.updateRemoteEndpoint(secondaryLeg.localRtpPort, remoteIp, remotePort, payload, isOctet)
+                }
+                secondaryLeg.state = CallState.CONNECTED
+                activeLineIndex = 1
+                notifyConferenceState()
+                log("Secondary call leg connected: ${secondaryLeg.target}")
+            }
+            401, 407 -> {
+                val authHeader = msg.header("Proxy-Authenticate") ?: msg.header("WWW-Authenticate")
+                if (authHeader != null && !secondaryLeg.authAttempted) {
+                    secondaryLeg.authAttempted = true
+                    sendSecondaryAck(config, msg)
+                    secondaryLeg.cseq++
+                    val uri = "sip:${secondaryLeg.target}@${config.realm}"
+                    val authVal = authHeaderValue(config, "INVITE", uri, authHeader)
+                    sendSecondaryInvite(config, secondaryLeg.target, authVal, msg.statusCode == 407)
+                } else {
+                    log("Secondary call auth failed (${msg.statusCode})")
+                    clearSecondaryLeg()
+                }
+            }
+            else -> {
+                sendSecondaryAck(config, msg)
+                log("Secondary call ended: ${msg.statusCode} ${msg.reasonPhrase}")
+                clearSecondaryLeg()
+            }
+        }
+    }
+
     private fun handleRegisterResponse(msg: SipMessage) {
         val config = currentConfig ?: return
+        regTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+
         when (msg.statusCode) {
             200 -> {
                 reconnectAttempt = 0
+                regAuthAttempted = false
+                lastRegisterSuccessMs = System.currentTimeMillis()
+                last403RetryMs = 0L
                 postRegState(RegistrationState.REGISTERED, "Registered successfully as +${config.cleanUsername}")
-                scheduleReRegistration(msg.header("Expires")?.toIntOrNull() ?: 300)
+
+                val expiresSec = extractExpiresSeconds(msg) ?: 300
+                scheduleReRegistration(expiresSec)
+
+                // Dispatch queued outgoing call if user tapped Call while reconnecting
+                val queued = pendingCallTarget
+                if (!queued.isNullOrBlank()) {
+                    pendingCallTarget = null
+                    if (System.currentTimeMillis() <= pendingCallExpireMs) {
+                        log("Registration ready — dispatching queued call to $queued")
+                        mainHandler.post { makeCall(queued) }
+                    }
+                }
             }
             401 -> {
                 val wwwAuth = msg.header("WWW-Authenticate")
-                if (wwwAuth != null && regCSeq <= 2) {
-                    log("Authenticating REGISTER with gateway...")
+                val isStale = wwwAuth?.contains("stale=true", ignoreCase = true) == true
+                if (wwwAuth != null && (!regAuthAttempted || isStale)) {
+                    regAuthAttempted = true
+                    log(if (isStale) "Nonce stale — refreshing REGISTER auth..." else "Authenticating REGISTER with gateway...")
                     regCSeq++
                     sendRegister(config, authHeaderValue(config, "REGISTER", "sip:${config.realm}", wwwAuth))
                 } else {
-                    postRegState(RegistrationState.FAILED, "Authentication failed (401)")
+                    regAuthAttempted = false
+                    postRegState(RegistrationState.FAILED, "Authentication rejected (401). Retrying...")
+                    scheduleReconnect()
                 }
             }
             403 -> {
-                postRegState(RegistrationState.FAILED, "Forbidden: Device not whitelisted (403). Pair again with OTP.")
+                val now = System.currentTimeMillis()
+                if (now - last403RetryMs > 60000L) {
+                    last403RetryMs = now
+                    postRegState(RegistrationState.FAILED, "Gateway rejected session (403) — retrying with fresh session...")
+                    mainHandler.postDelayed({
+                        if (isRunning.get()) forceReconnect("Retry after 403")
+                    }, 15000L)
+                } else {
+                    postRegState(RegistrationState.FAILED, "Forbidden (403): Device not whitelisted. Re-pair with OTP in Settings.")
+                }
             }
             else -> {
                 postRegState(RegistrationState.FAILED, "Registration error: ${msg.statusCode} ${msg.reasonPhrase}")
+                scheduleReconnect()
             }
         }
+    }
+
+    private fun extractExpiresSeconds(msg: SipMessage): Int? {
+        msg.header("Expires")?.trim()?.toIntOrNull()?.let { return it }
+        val contact = msg.header("Contact") ?: return null
+        val match = Regex("""expires\s*=\s*(\d+)""", RegexOption.IGNORE_CASE).find(contact)
+        return match?.groupValues?.get(1)?.toIntOrNull()
     }
 
     private fun handleInviteResponse(msg: SipMessage) {
@@ -497,9 +746,20 @@ class SipEngine(private val context: Context) {
                     append("Content-Length: 0\r\n\r\n")
                 }
                 sendRaw(resp)
-                rtpEngine.stop()
-                stopRingbackTone()
-                postCallState(CallState.ENDED, activeCallTarget, "Call ended by remote")
+                if (secondaryLeg.callId.isNotEmpty() && msg.callId == secondaryLeg.callId) {
+                    log("Secondary conference participant hung up")
+                    clearSecondaryLeg()
+                } else {
+                    rtpEngine.stop()
+                    stopRingbackTone()
+                    if (secondaryLeg.callId.isNotEmpty()) {
+                        // Promote remaining secondary leg to primary smoothly
+                        isConferenceActive = false
+                        activeLineIndex = 1
+                        notifyConferenceState()
+                    }
+                    postCallState(CallState.ENDED, activeCallTarget, "Call ended by remote")
+                }
             }
             "CANCEL" -> {
                 val resp = buildString {
@@ -697,7 +957,21 @@ class SipEngine(private val context: Context) {
             append("Content-Length: 0\r\n\r\n")
         }
 
+        if (authHeader == null) {
+            regAuthAttempted = false
+        }
         sendRaw(sipReq)
+
+        // Watchdog: if gateway silently drops REGISTER without replying in 12s, reset socket & retry
+        regTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        regTimeoutRunnable = Runnable {
+            if (isRunning.get() && registrationState == RegistrationState.REGISTERING) {
+                log("REGISTER response timed out after 12s — reconnecting...")
+                closeSocketOnly()
+                scheduleReconnect()
+            }
+        }
+        mainHandler.postDelayed(regTimeoutRunnable!!, 12000L)
     }
 
     fun makeCall(targetNumber: String) {
@@ -907,7 +1181,282 @@ class SipEngine(private val context: Context) {
     }
 
     fun sendDtmf(digit: Char) {
-        rtpEngine.sendDtmf(digit)
+        if (isConferenceActive) {
+            rtpEngine.sendDtmf(digit)
+            secondaryRtpEngine.sendDtmf(digit)
+        } else if (activeLineIndex == 1 && secondaryLeg.state == CallState.CONNECTED) {
+            secondaryRtpEngine.sendDtmf(digit)
+        } else {
+            rtpEngine.sendDtmf(digit)
+        }
+    }
+
+    /**
+     * Proper RFC 3264 SIP Hold / Unhold using in-dialog re-INVITE (a=sendonly / a=sendrecv).
+     */
+    fun setHold(hold: Boolean) {
+        isCallHeld = hold
+        rtpEngine.isHeld = hold
+        val config = currentConfig ?: return
+        if (callState != CallState.CONNECTED || activeCallId.isEmpty()) return
+        sendHoldReInvite(config, activeCallId, activeCallTarget, activeCallFromTag, activeCallToHeader, activeRemoteContact, activeCallRouteSet, activeLocalRtpPort, hold, isSecondary = false)
+    }
+
+    /**
+     * Initiates a 2nd outgoing SIP leg for MicroSIP-style Swap & Conference calling.
+     * Places the primary call on hold first via RFC 3264 re-INVITE (sendonly).
+     */
+    fun addCall(targetNumber: String) {
+        val config = currentConfig ?: return
+        if (callState != CallState.CONNECTED) {
+            log("Cannot add call: primary call is not connected")
+            return
+        }
+        if (secondaryLeg.callId.isNotEmpty() && secondaryLeg.state in listOf(CallState.CALLING, CallState.RINGING, CallState.CONNECTED)) {
+            log("Secondary call already active")
+            return
+        }
+
+        // Hold primary leg cleanly before dialing participant #2
+        isCallHeld = true
+        rtpEngine.isHeld = true
+        sendHoldReInvite(config, activeCallId, activeCallTarget, activeCallFromTag, activeCallToHeader, activeRemoteContact, activeCallRouteSet, activeLocalRtpPort, true, isSecondary = false)
+
+        val normalized = normalizeDialNumber(targetNumber)
+        secondaryLeg.callId = randomHex(32) + "@$localIp"
+        secondaryLeg.target = normalized
+        secondaryLeg.fromTag = randomHex(16)
+        secondaryLeg.toTag = ""
+        secondaryLeg.toHeader = ""
+        secondaryLeg.routeSet = emptyList()
+        secondaryLeg.cseq = 1L
+        secondaryLeg.remoteContact = ""
+        secondaryLeg.authAttempted = false
+        secondaryLeg.localRtpPort = secondaryRtpEngine.allocateLocalPort()
+        secondaryLeg.state = CallState.CALLING
+        isConferenceActive = false
+        activeLineIndex = 1
+        notifyConferenceState()
+
+        sendSecondaryInvite(config, normalized, null, false)
+    }
+
+    /**
+     * Swaps active audio leg between Primary (Line 1) and Secondary (Line 2).
+     */
+    fun swapCalls() {
+        val config = currentConfig ?: return
+        if (secondaryLeg.state != CallState.CONNECTED) return
+        if (isConferenceActive) {
+            isConferenceActive = false
+        }
+        if (activeLineIndex == 0) {
+            activeLineIndex = 1
+            rtpEngine.isHeld = true
+            secondaryRtpEngine.isHeld = false
+            sendHoldReInvite(config, activeCallId, activeCallTarget, activeCallFromTag, activeCallToHeader, activeRemoteContact, activeCallRouteSet, activeLocalRtpPort, true, isSecondary = false)
+            sendHoldReInvite(config, secondaryLeg.callId, secondaryLeg.target, secondaryLeg.fromTag, secondaryLeg.toHeader, secondaryLeg.remoteContact, secondaryLeg.routeSet, secondaryLeg.localRtpPort, false, isSecondary = true)
+        } else {
+            activeLineIndex = 0
+            rtpEngine.isHeld = false
+            secondaryRtpEngine.isHeld = true
+            sendHoldReInvite(config, activeCallId, activeCallTarget, activeCallFromTag, activeCallToHeader, activeRemoteContact, activeCallRouteSet, activeLocalRtpPort, false, isSecondary = false)
+            sendHoldReInvite(config, secondaryLeg.callId, secondaryLeg.target, secondaryLeg.fromTag, secondaryLeg.toHeader, secondaryLeg.remoteContact, secondaryLeg.routeSet, secondaryLeg.localRtpPort, true, isSecondary = true)
+        }
+        isCallHeld = false
+        notifyConferenceState()
+        log("Swapped active line to Line ${activeLineIndex + 1}")
+    }
+
+    /**
+     * Merges Primary & Secondary legs into a local 3-way conference (MicroSIP Call Manager parity).
+     * Unholds both legs via SIP re-INVITE (a=sendrecv) so both RTP streams flow simultaneously.
+     */
+    fun mergeConference() {
+        val config = currentConfig ?: return
+        if (callState != CallState.CONNECTED || secondaryLeg.state != CallState.CONNECTED) {
+            log("Both calls must be connected before merging into conference")
+            return
+        }
+        isConferenceActive = true
+        isCallHeld = false
+        rtpEngine.isHeld = false
+        secondaryRtpEngine.isHeld = false
+        primaryHeldBeforeMerge = false
+        secondaryHeldBeforeMerge = false
+        sendHoldReInvite(config, activeCallId, activeCallTarget, activeCallFromTag, activeCallToHeader, activeRemoteContact, activeCallRouteSet, activeLocalRtpPort, false, isSecondary = false)
+        sendHoldReInvite(config, secondaryLeg.callId, secondaryLeg.target, secondaryLeg.fromTag, secondaryLeg.toHeader, secondaryLeg.remoteContact, secondaryLeg.routeSet, secondaryLeg.localRtpPort, false, isSecondary = true)
+        notifyConferenceState()
+        log("Conference merged: ${activeCallTarget} + ${secondaryLeg.target}")
+    }
+
+    fun endSecondaryCall() {
+        val config = currentConfig
+        if (config != null && secondaryLeg.callId.isNotEmpty()) {
+            val branch = "z9hG4bK" + randomHex(16)
+            secondaryLeg.cseq++
+            if (secondaryLeg.state == CallState.CONNECTED) {
+                val targetUri = if (secondaryLeg.remoteContact.isNotEmpty()) secondaryLeg.remoteContact else "sip:${secondaryLeg.target}@${config.realm}"
+                val toHdr = if (secondaryLeg.toHeader.isNotEmpty()) secondaryLeg.toHeader else "<sip:${secondaryLeg.target}@${config.realm}>;tag=${secondaryLeg.toTag}"
+                val bye = buildString {
+                    append("BYE $targetUri SIP/2.0\r\n")
+                    append("Via: SIP/2.0/TLS ${localIp}:${localPort};rkeep=180;branch=$branch\r\n")
+                    secondaryLeg.routeSet.forEach { append("Route: $it\r\n") }
+                    append("Max-Forwards: 70\r\n")
+                    append("From: <sip:+${config.cleanUsername}@${config.realm}>;tag=${secondaryLeg.fromTag}\r\n")
+                    append("To: $toHdr\r\n")
+                    append("Call-ID: ${secondaryLeg.callId}\r\n")
+                    append("CSeq: ${secondaryLeg.cseq} BYE\r\n")
+                    append("User-Agent: $USER_AGENT\r\n")
+                    append("Content-Length: 0\r\n\r\n")
+                }
+                sendRaw(bye)
+            } else {
+                val cancel = buildString {
+                    append("CANCEL sip:${secondaryLeg.target}@${config.realm} SIP/2.0\r\n")
+                    append("Via: SIP/2.0/TLS ${localIp}:${localPort};rkeep=180;branch=${secondaryLeg.inviteBranch}\r\n")
+                    append("Max-Forwards: 70\r\n")
+                    append("From: <sip:+${config.cleanUsername}@${config.realm}>;tag=${secondaryLeg.fromTag}\r\n")
+                    append("To: <sip:${secondaryLeg.target}@${config.realm}>\r\n")
+                    append("Call-ID: ${secondaryLeg.callId}\r\n")
+                    append("CSeq: ${secondaryLeg.cseq} CANCEL\r\n")
+                    append("User-Agent: $USER_AGENT\r\n")
+                    append("Content-Length: 0\r\n\r\n")
+                }
+                sendRaw(cancel)
+            }
+        }
+        clearSecondaryLeg()
+        // Resume primary leg cleanly
+        if (callState == CallState.CONNECTED) {
+            isCallHeld = false
+            rtpEngine.isHeld = false
+            config?.let {
+                sendHoldReInvite(it, activeCallId, activeCallTarget, activeCallFromTag, activeCallToHeader, activeRemoteContact, activeCallRouteSet, activeLocalRtpPort, false, isSecondary = false)
+            }
+        }
+    }
+
+    private fun clearSecondaryLeg() {
+        secondaryRtpEngine.stop()
+        secondaryLeg.callId = ""
+        secondaryLeg.target = ""
+        secondaryLeg.state = CallState.IDLE
+        secondaryLeg.toTag = ""
+        secondaryLeg.toHeader = ""
+        secondaryLeg.routeSet = emptyList()
+        secondaryLeg.remoteContact = ""
+        secondaryLeg.authAttempted = false
+        isConferenceActive = false
+        activeLineIndex = 0
+        notifyConferenceState()
+    }
+
+    private fun sendSecondaryInvite(config: SipConfig, targetNumber: String, authHeader: String?, isProxy: Boolean) {
+        secondaryLeg.inviteBranch = "z9hG4bK" + randomHex(16)
+        val sdp = buildSdp(localIp, secondaryLeg.localRtpPort)
+        val formattedUuid = formatUuid(config.uuid)
+        val reqUri = "sip:${targetNumber}@${config.realm}"
+        val inviteReq = buildString {
+            append("INVITE $reqUri SIP/2.0\r\n")
+            append("Via: SIP/2.0/TLS ${localIp}:${localPort};rkeep=180;branch=${secondaryLeg.inviteBranch}\r\n")
+            append("Max-Forwards: 70\r\n")
+            append("Contact: <sip:+${config.cleanUsername}@${localIp}:${localPort};transport=tls>;+sip.instance=\"<$formattedUuid>\";reg-id=1;+g.3gpp.icsi-ref=\"urn%3Aurn-7%3A3gpp-service.ims.icsi.mmtel\";+g.gsma.rcs.telephony=\"none\";q=0.5\r\n")
+            append("To: <$reqUri>" + (if (secondaryLeg.toTag.isNotEmpty()) ";tag=${secondaryLeg.toTag}" else "") + "\r\n")
+            append("From: <sip:+${config.cleanUsername}@${config.realm}>;tag=${secondaryLeg.fromTag}\r\n")
+            append("Call-ID: ${secondaryLeg.callId}\r\n")
+            append("CSeq: ${secondaryLeg.cseq} INVITE\r\n")
+            append("Session-Expires: 1800\r\n")
+            append("Min-SE: 90\r\n")
+            append("Allow: INVITE, ACK, CANCEL, OPTIONS, BYE, REFER, NOTIFY, SUBSCRIBE, UPDATE, PRACK, INFO\r\n")
+            append("Supported: outbound, path, gruu, replaces, timer, norefersub, 100rel\r\n")
+            append("User-Agent: $USER_AGENT\r\n")
+            append("P-Preferred-Identity: <sip:+${config.cleanUsername}@${config.realm}>\r\n")
+            append("P-Access-Network-Info: GPON;PSAPId=+${config.cleanUsername}\r\n")
+            if (authHeader != null) {
+                append(if (isProxy) "Proxy-Authorization: $authHeader\r\n" else "Authorization: $authHeader\r\n")
+            }
+            append("Content-Type: application/sdp\r\n")
+            val sdpBytes = sdp.toByteArray(Charsets.UTF_8)
+            append("Content-Length: ${sdpBytes.size}\r\n\r\n")
+            append(sdp)
+        }
+        sendRaw(inviteReq)
+    }
+
+    private fun sendSecondaryAck(config: SipConfig, msg: SipMessage) {
+        val branch = if (msg.statusCode == 200) "z9hG4bK" + randomHex(16) else secondaryLeg.inviteBranch
+        val targetUri = msg.contact?.substringAfter('<')?.substringBefore('>') ?: "sip:${secondaryLeg.target}@${config.realm}"
+        val ack = buildString {
+            append("ACK $targetUri SIP/2.0\r\n")
+            append("Via: SIP/2.0/TLS ${localIp}:${localPort};rkeep=180;branch=$branch\r\n")
+            secondaryLeg.routeSet.forEach { append("Route: $it\r\n") }
+            append("Max-Forwards: 70\r\n")
+            append("From: <sip:+${config.cleanUsername}@${config.realm}>;tag=${secondaryLeg.fromTag}\r\n")
+            append("To: ${msg.to}\r\n")
+            append("Call-ID: ${secondaryLeg.callId}\r\n")
+            append("CSeq: ${secondaryLeg.cseq} ACK\r\n")
+            append("User-Agent: $USER_AGENT\r\n")
+            append("Content-Length: 0\r\n\r\n")
+        }
+        sendRaw(ack)
+    }
+
+    private fun sendHoldReInvite(
+        config: SipConfig,
+        callId: String,
+        target: String,
+        fromTag: String,
+        toHeader: String,
+        remoteContact: String,
+        routeSet: List<String>,
+        rtpPort: Int,
+        hold: Boolean,
+        isSecondary: Boolean
+    ) {
+        val cseq = if (isSecondary) {
+            secondaryLeg.cseq++
+            secondaryLeg.cseq
+        } else {
+            activeCallCSeq++
+            activeCallCSeq
+        }
+        val branch = "z9hG4bK" + randomHex(16)
+        val reqUri = if (remoteContact.isNotEmpty()) remoteContact else "sip:${target}@${config.realm}"
+        val toHdr = if (toHeader.isNotEmpty()) toHeader else "<sip:${target}@${config.realm}>"
+        val direction = if (hold) "a=sendonly\r\n" else "a=sendrecv\r\n"
+        val sdp = buildSdp(localIp, rtpPort).replace("a=sendrecv\r\n", direction)
+        val req = buildString {
+            append("INVITE $reqUri SIP/2.0\r\n")
+            append("Via: SIP/2.0/TLS ${localIp}:${localPort};rkeep=180;branch=$branch\r\n")
+            routeSet.forEach { append("Route: $it\r\n") }
+            append("Max-Forwards: 70\r\n")
+            append("Contact: <sip:+${config.cleanUsername}@${localIp}:${localPort};transport=tls>\r\n")
+            append("From: <sip:+${config.cleanUsername}@${config.realm}>;tag=$fromTag\r\n")
+            append("To: $toHdr\r\n")
+            append("Call-ID: $callId\r\n")
+            append("CSeq: $cseq INVITE\r\n")
+            append("User-Agent: $USER_AGENT\r\n")
+            append("Content-Type: application/sdp\r\n")
+            val sdpBytes = sdp.toByteArray(Charsets.UTF_8)
+            append("Content-Length: ${sdpBytes.size}\r\n\r\n")
+            append(sdp)
+        }
+        sendRaw(req)
+        log("Sent ${if (hold) "HOLD (sendonly)" else "RESUME (sendrecv)"} re-INVITE on ${if (isSecondary) "Line 2" else "Line 1"}")
+    }
+
+    private fun notifyConferenceState() {
+        val hasSec = secondaryLeg.callId.isNotEmpty() && secondaryLeg.state != CallState.IDLE
+        mainHandler.post {
+            listener?.onConferenceStateChanged(
+                hasSecondary = hasSec,
+                secondaryNumber = secondaryLeg.target,
+                secondaryState = secondaryLeg.state,
+                isConference = isConferenceActive,
+                activeLine = activeLineIndex
+            )
+        }
     }
 
     /**
@@ -1044,18 +1593,27 @@ class SipEngine(private val context: Context) {
     private fun sendRaw(msg: String) {
         Thread {
             try {
-                val out = socketOut ?: return@Thread
+                val out = socketOut ?: run {
+                    if (isRunning.get()) {
+                        log("TX failed: socket is null — triggering reconnect")
+                        scheduleReconnect()
+                    }
+                    return@Thread
+                }
                 val data = msg.toByteArray(Charsets.UTF_8)
                 synchronized(out) {
                     out.write(data)
                     out.flush()
                 }
                 val headers = msg.substringBefore("\r\n\r\n").substringBefore("\n\n")
-                // Sanitize any auth headers or credentials from debug logs
                 val sanitizedHeaders = sanitizeHeadersForLogging(headers)
                 log(">>> TX:\n$sanitizedHeaders")
             } catch (e: Exception) {
                 log("TX error: ${e.message}")
+                if (isRunning.get()) {
+                    closeSocketOnly()
+                    scheduleReconnect()
+                }
             }
         }.start()
     }
@@ -1070,10 +1628,15 @@ class SipEngine(private val context: Context) {
 
     private fun scheduleReRegistration(expiresSec: Int) {
         reRegRunnable?.let { mainHandler.removeCallbacks(it) }
-        val refreshMs = (maxOf(expiresSec - 30, 60)) * 1000L
+        // Cap refresh at 240s so Jio router NAT/IMS session tables never go stale even when Expires=86400
+        val refreshSec = minOf(maxOf(expiresSec - 30, 60), 240)
+        val refreshMs = refreshSec * 1000L
+        log("Next automatic re-REGISTER scheduled in ${refreshSec}s (server Expires=${expiresSec}s)")
         reRegRunnable = Runnable {
+            if (!isRunning.get()) return@Runnable
             currentConfig?.let {
                 regCSeq++
+                regAuthAttempted = false
                 sendRegister(it)
             }
         }
@@ -1144,10 +1707,12 @@ class SipEngine(private val context: Context) {
     private fun stopConnection() {
         isRunning.set(false)
         reRegRunnable?.let { mainHandler.removeCallbacks(it) }
+        regTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
         keepAliveRunnable?.let { mainHandler.removeCallbacks(it) }
         reconnectRunnable?.let { mainHandler.removeCallbacks(it) }
         stopRingbackTone()
         rtpEngine.stop()
+        clearSecondaryLeg()
         closeSocketOnly()
         try {
             readerThread?.interrupt()

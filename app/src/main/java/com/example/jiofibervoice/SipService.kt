@@ -11,6 +11,11 @@ import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
 import android.media.Ringtone
 import android.media.RingtoneManager
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Binder
 import android.os.Build
 import android.os.IBinder
@@ -57,6 +62,9 @@ class SipService : Service() {
 
     private var ringtone: Ringtone? = null
     private var vibrator: Vibrator? = null
+    private var connectivityManager: ConnectivityManager? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var lastNetworkIp: String = ""
 
     override fun onCreate() {
         super.onCreate()
@@ -64,6 +72,7 @@ class SipService : Service() {
         callController = CallController.getInstance(applicationContext)
         vibrator = getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
         createNotificationChannels()
+        registerNetworkRecoveryCallback()
 
         // Wire listener callbacks
         callController.onCallStateListener = { state, remoteNum, _ ->
@@ -75,12 +84,54 @@ class SipService : Service() {
         }
     }
 
+    private fun registerNetworkRecoveryCallback() {
+        try {
+            connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            val cm = connectivityManager ?: return
+            val request = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    Log.i(TAG, "Network available — checking SIP session health")
+                    val ip = cm.getLinkProperties(network)?.linkAddresses
+                        ?.firstOrNull { !it.address.isLoopbackAddress && it.address is java.net.Inet4Address }
+                        ?.address?.hostAddress
+                    lastNetworkIp = ip ?: lastNetworkIp
+                    callController.ensureConnected(ip)
+                }
+
+                override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                    val ip = linkProperties.linkAddresses
+                        .firstOrNull { !it.address.isLoopbackAddress && it.address is java.net.Inet4Address }
+                        ?.address?.hostAddress ?: return
+                    if (lastNetworkIp.isNotEmpty() && ip != lastNetworkIp) {
+                        Log.i(TAG, "IP changed ($lastNetworkIp -> $ip) — forcing fresh SIP registration")
+                        lastNetworkIp = ip
+                        callController.ensureConnected(ip)
+                    } else {
+                        lastNetworkIp = ip
+                    }
+                }
+            }
+            cm.registerNetworkCallback(request, cb)
+            networkCallback = cb
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not register NetworkCallback: ${e.message}")
+        }
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> {
                 callController.wakeLockHelper.acquireBackgroundServiceLocks()
-                startForegroundStatusNotification("Voice Dialer Ready", "Connecting to voice service...")
-                callController.activeProvider.start()
+                startForegroundStatusNotification("Vani Ready", "Connecting to JioFiber voice...")
+                val cfg = SipConfig.loadFromPrefs(this)
+                if (callController.activeProvider.type == ProviderType.JIO_FIBER && cfg != null) {
+                    callController.sipEngine.ensureConnected(cfg)
+                } else {
+                    callController.activeProvider.start()
+                }
             }
             ACTION_STOP -> {
                 callController.wakeLockHelper.releaseBackgroundServiceLocks()
@@ -245,7 +296,7 @@ class SipService : Service() {
         val speakerLabel = if (callController.isSpeakerOn.value) "Earpiece" else "Speaker"
 
         val notification = notifBuilder
-            .setContentTitle("Voice Call: $remoteNumber")
+            .setContentTitle("Vani Call · $remoteNumber")
             .setContentText(statusText)
             .setSmallIcon(R.drawable.ic_phone_call)
             .setContentIntent(pendingIntent)
@@ -364,7 +415,7 @@ class SipService : Service() {
             SipEngine.CallState.ENDED, SipEngine.CallState.IDLE -> {
                 stopRinging()
                 cancelCallNotification()
-                startForegroundStatusNotification("Voice Dialer Ready", "Registered to voice service")
+                startForegroundStatusNotification("Vani Ready", "Connected to JioFiber voice")
             }
         }
     }
@@ -378,6 +429,10 @@ class SipService : Service() {
         super.onDestroy()
         isServiceRunning = false
         isMicrophoneFgsActive = false
+        try {
+            networkCallback?.let { connectivityManager?.unregisterNetworkCallback(it) }
+        } catch (_: Exception) {}
+        networkCallback = null
         callController.wakeLockHelper.releaseBackgroundServiceLocks()
         stopRinging()
         cancelCallNotification()

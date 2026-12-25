@@ -31,7 +31,7 @@ data class MicrophoneDiagnostics(
  * from MainActivity lifecycle. Survives Activity destruction, screen lock, and app switching.
  * Integrates ProviderManager while keeping existing Jio voice handling completely intact.
  */
-class CallController private constructor(private val appContext: Context) : VoiceProviderListener {
+class CallController private constructor(private val appContext: Context) : VoiceProviderListener, ConferenceStateListener {
 
     companion object {
         @Volatile
@@ -91,6 +91,25 @@ class CallController private constructor(private val appContext: Context) : Voic
     private val _isHeld = MutableStateFlow(false)
     val isHeld: StateFlow<Boolean> = _isHeld.asStateFlow()
 
+    // Multi-party / Conference StateFlows
+    private val _hasSecondaryCall = MutableStateFlow(false)
+    val hasSecondaryCall: StateFlow<Boolean> = _hasSecondaryCall.asStateFlow()
+
+    private val _secondaryRemoteNumber = MutableStateFlow("")
+    val secondaryRemoteNumber: StateFlow<String> = _secondaryRemoteNumber.asStateFlow()
+
+    private val _secondaryCallerName = MutableStateFlow<String?>(null)
+    val secondaryCallerName: StateFlow<String?> = _secondaryCallerName.asStateFlow()
+
+    private val _secondaryCallState = MutableStateFlow(SipEngine.CallState.IDLE)
+    val secondaryCallState: StateFlow<SipEngine.CallState> = _secondaryCallState.asStateFlow()
+
+    private val _isConferenceActive = MutableStateFlow(false)
+    val isConferenceActive: StateFlow<Boolean> = _isConferenceActive.asStateFlow()
+
+    private val _activeLineIndex = MutableStateFlow(0)
+    val activeLineIndex: StateFlow<Int> = _activeLineIndex.asStateFlow()
+
     private val _rtpDiagnostics = MutableStateFlow(activeProvider.getDiagnostics())
     val rtpDiagnostics: StateFlow<RtpDiagnostics> = _rtpDiagnostics.asStateFlow()
 
@@ -124,6 +143,80 @@ class CallController private constructor(private val appContext: Context) : Voic
 
     init {
         providerManager.listener = this
+        jioProvider.sipEngine.listener = object : SipEngine.SipEventListener {
+            override fun onRegistrationStateChanged(state: SipEngine.RegistrationState, message: String) {
+                jioProvider.onRegistrationStateChanged(state, message)
+            }
+            override fun onCallStateChanged(state: SipEngine.CallState, remoteNumber: String, message: String) {
+                jioProvider.onCallStateChanged(state, remoteNumber, message)
+            }
+            override fun onIncomingCall(callerNumber: String) {
+                jioProvider.onIncomingCall(callerNumber)
+            }
+            override fun onSipLog(log: String) {
+                jioProvider.onSipLog(log)
+            }
+            override fun onConferenceStateChanged(
+                hasSecondary: Boolean,
+                secondaryNumber: String,
+                secondaryState: SipEngine.CallState,
+                isConference: Boolean,
+                activeLine: Int
+            ) {
+                this@CallController.onConferenceStateChanged(
+                    hasSecondary, secondaryNumber, secondaryState, isConference, activeLine
+                )
+            }
+        }
+    }
+
+    fun ensureConnected(currentIp: String? = null) {
+        if (activeProvider.type != ProviderType.JIO_FIBER) return
+        val cfg = SipConfig.loadFromPrefs(appContext) ?: return
+        sipEngine.ensureConnected(cfg, currentIp)
+    }
+
+    fun forceReconnect(reason: String = "Manual reconnect") {
+        if (activeProvider.type != ProviderType.JIO_FIBER) {
+            activeProvider.start()
+            return
+        }
+        sipEngine.forceReconnect(reason)
+    }
+
+    fun addCall(targetNumber: String) {
+        val clean = targetNumber.trim()
+        if (clean.isEmpty()) return
+        jioProvider.addCall(clean)
+    }
+
+    fun swapCalls() {
+        jioProvider.swapCalls()
+    }
+
+    fun mergeConference() {
+        jioProvider.mergeConference()
+    }
+
+    fun endSecondaryCall() {
+        jioProvider.endSecondaryCall()
+    }
+
+    override fun onConferenceStateChanged(
+        hasSecondary: Boolean,
+        secondaryNumber: String,
+        secondaryState: SipEngine.CallState,
+        isConference: Boolean,
+        activeLine: Int
+    ) {
+        mainHandler.post {
+            _hasSecondaryCall.value = hasSecondary
+            _secondaryRemoteNumber.value = secondaryNumber
+            _secondaryCallerName.value = if (secondaryNumber.isNotBlank()) contacts.resolveContactName(secondaryNumber) else null
+            _secondaryCallState.value = secondaryState
+            _isConferenceActive.value = isConference
+            _activeLineIndex.value = activeLine
+        }
     }
 
     fun startCall(targetNumber: String) {
@@ -181,6 +274,9 @@ class CallController private constructor(private val appContext: Context) : Voic
 
     fun endCall() {
         val duration = _callDurationSec.value
+        if (_hasSecondaryCall.value) {
+            jioProvider.endSecondaryCall()
+        }
         recordCall(currentCallDirection, _activeRemoteNumber.value, _activeCallerName.value, duration)
         activeProvider.endCall()
         cleanupCall()

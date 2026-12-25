@@ -2,8 +2,9 @@
 <ripple xmlns:android="http://schemas.android.com/apk/res/android"
     android:color="@color/surface_button_pressed">
     <item>
-        <shape android:shape="oval">
+        <shape android:shape="rectangle">
             <solid android:color="@color/surface_button" />
+            <corners android:radius="32dp" />
         </shape>
     </item>
 </ripple>
