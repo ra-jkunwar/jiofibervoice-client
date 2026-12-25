@@ -54,6 +54,7 @@ class WaveformOrbView @JvmOverloads constructor(
     private var phase = 0f
     private var animator: ValueAnimator? = null
     private var active = false
+    private var lastFrameMs = 0L
 
     init {
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -98,6 +99,9 @@ class WaveformOrbView @JvmOverloads constructor(
             repeatCount = ValueAnimator.INFINITE
             interpolator = LinearInterpolator()
             addUpdateListener {
+                val now = System.currentTimeMillis()
+                if (now - lastFrameMs < 33L) return@addUpdateListener // ~30fps leaves CPU headroom for HD audio
+                lastFrameMs = now
                 phase = it.animatedValue as Float
                 invalidate()
             }

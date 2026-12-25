@@ -123,4 +123,54 @@ class AmrCodecTest {
         assertEquals("AMR-NB 12.2k speech bits", 244, AmrCodec.NB_SPEECH_BITS[7])
         assertEquals("AMR-NB SID speech bits", 39, AmrCodec.NB_SPEECH_BITS[8])
     }
+
+    @Test
+    fun testNoDataFramesAreFilteredOut() {
+        // RFC 4867 Octet-Aligned NO_DATA: CMR=0xF0, ToC=(F=0, FT=15, Q=1) -> 0x7C
+        val oaNoData = byteArrayOf(0xF0.toByte(), 0x7C.toByte())
+        val oaFrames = AmrCodec.unpackAllOctetAligned(oaNoData, 0, oaNoData.size, isWideband = true)
+        assertTrue("Octet-aligned NO_DATA must yield 0 frames", oaFrames.isEmpty())
+
+        // RFC 4867 Bandwidth-Efficient NO_DATA: CMR=0xF(1111), F=0, FT=15(1111), Q=1 -> 1111_0_111 = 0xF7, 1_1_000000 = 0xC0
+        val beNoData = byteArrayOf(0xF7.toByte(), 0xC0.toByte())
+        val beFrames = AmrCodec.unpackAllBandwidthEfficient(beNoData, 0, beNoData.size, isWideband = true)
+        assertTrue("Bandwidth-efficient NO_DATA must yield 0 frames", beFrames.isEmpty())
+    }
+
+    @Test
+    fun testOctetAlignedMultiFrameUnpacking() {
+        // Two AMR-WB SID frames (FT=9, 40 bits = 5 bytes each)
+        val cmr = 0xF0.toByte()
+        val toc1 = ((1 shl 7) or (9 shl 3) or (1 shl 2)).toByte() // F=1
+        val toc2 = ((0 shl 7) or (9 shl 3) or (1 shl 2)).toByte() // F=0
+        val payload = byteArrayOf(
+            cmr, toc1, toc2,
+            1, 2, 3, 4, 5,
+            6, 7, 8, 9, 10
+        )
+        val frames = AmrCodec.unpackAllOctetAligned(payload, 0, payload.size, isWideband = true)
+        assertEquals("Must unpack both octet-aligned frames", 2, frames.size)
+        assertEquals(6, frames[0].size)
+        assertEquals(6, frames[1].size)
+        assertEquals(1.toByte(), frames[0][1])
+        assertEquals(6.toByte(), frames[1][1])
+    }
+
+    @Test
+    fun testAmrWbAllModesPackAndUnpackCleanly() {
+        for (ft in 0..8) {
+            val bits = AmrCodec.WB_SPEECH_BITS[ft]
+            val speechBytes = (bits + 7) / 8
+            val orig = ByteArray(1 + speechBytes)
+            orig[0] = ((ft shl 3) or (1 shl 2)).toByte()
+            for (i in 1..speechBytes) orig[i] = ((i * 19 + ft * 7) and 0xFF).toByte()
+            val packed = AmrCodec.packBandwidthEfficient(orig, isWideband = true, cmr = 0x0F)
+            val unpacked = AmrCodec.unpackBandwidthEfficient(packed, 0, packed.size, isWideband = true)
+            assertEquals("Mode $ft size", orig.size, unpacked.size)
+            assertEquals("Mode $ft FT", ft, ((unpacked[0].toInt() and 0xFF) ushr 3) and 0x0F)
+            for (i in 1 until speechBytes) {
+                assertEquals("Mode $ft byte $i", orig[i], unpacked[i])
+            }
+        }
+    }
 }

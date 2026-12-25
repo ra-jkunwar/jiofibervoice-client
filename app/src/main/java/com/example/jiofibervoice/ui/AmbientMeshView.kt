@@ -55,6 +55,7 @@ class AmbientMeshView @JvmOverloads constructor(
     private var grainBitmap: Bitmap? = null
     private var animator: ValueAnimator? = null
     private var running = false
+    private var lastFrameMs = 0L
 
     init {
         isClickable = false
@@ -99,6 +100,9 @@ class AmbientMeshView @JvmOverloads constructor(
             repeatCount = ValueAnimator.INFINITE
             interpolator = LinearInterpolator()
             addUpdateListener {
+                val now = System.currentTimeMillis()
+                if (now - lastFrameMs < 33L) return@addUpdateListener // ~30fps leaves CPU headroom for HD audio
+                lastFrameMs = now
                 phase = it.animatedValue as Float
                 invalidate()
             }
